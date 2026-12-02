@@ -1,230 +1,56 @@
+# ChessMind 3D — Гібридна версія (TypeScript UI + Python Backend + SQLite)
 
-# ChessMind
-
-ChessMind — інтелектуальний шаховий помічник, який допомагає користувачам вивчати шахи, розуміти правила та отримувати пояснення шахових понять за допомогою штучного інтелекту.
-
-## Мета проєкту
-
-Мета проєкту — створити програмну систему, яка приймає запитання користувача, формує контекст і передає його AI-моделі для отримання зрозумілої відповіді.
-
-## Можливості
-
-- Пояснення шахових правил і понять.
-- Обробка запитань через REST API.
-- Формування контексту для AI-моделі.
-- Підтримка декількох AI-провайдерів.
-- Структуровані відповіді у форматі JSON.
-- Перевірка отриманих відповідей.
-- Обробка помилок і повторні спроби.
-- Облік використання токенів.
-- Контроль денного бюджету та кількості запитів.
-- Збереження статистики у SQLite.
-
-## Використані технології
-
-| Технологія | Призначення |
-|---|---|
-| Python | Основна мова програмування |
-| FastAPI | REST API |
-| Pydantic | Валідація даних |
-| SQLite | База даних |
-| Gemini | AI-модель |
-| OpenAI SDK | Підключення до сумісного API |
-| Pytest | Тестування |
+Чиста, готова до скачування та запуску гібридна версія **ChessMind 3D**, у якій:
+- **TypeScript + React + Three.js + Tailwind (`src/`)** повністю збережені для 3D-шахівниці, анімацій, дизайну, панелей тренера, історії та адмін-консолі.
+- **Python 3.11+ (`backend/`)** є основною мовою всієї серверної логіки без зайвих дублікатів і без зовнішніх pip-залежностей (чистий stdlib + SQLite + локальний Stockfish 19 WASM).
+- **Тонкий шлюз (`server.ts`)** на порту `3000` підіймає Python-бекенд, обслуговує Vite/SPA, проксує `/api/*` + SSE і тримає WebSocket-мости для ходів та Gemini Live.
 
 ## Структура проєкту
 
-```text
-ChessMind/
-│
-├── app/
-│   ├── providers/
-│   ├── main.py
-│   ├── gateway.py
-│   ├── models.py
-│   ├── orchestration.py
-│   ├── prompting.py
-│   ├── context_builder.py
-│   ├── service.py
-│   ├── settings.py
-│   └── storage.py
-│
-├── frontend/
-│   ├── src/
-│   ├── server/
-│   ├── server.ts
-│   └── package.json
-│
-├── data/
-├── docs/
-│   ├── adr/
-│   ├── api.md
-│   ├── architecture.md
-│   ├── measurements.md
-│   ├── passport.md
-│   └── backlog.md
-│
-├── eval/
-├── prompts/
-├── tests/
-│
-├── .env.example
-├── requirements.txt
-├── AI_USAGE.md
-└── README.md
+```
+├── src/                        # TypeScript React 3D Frontend (дизайн, 3D-дошка, панелі)
+├── backend/                    # Основна серверна логіка на Python
+│   ├── config.py               # Конфігурація моделей, тарифів, портів і секретів
+│   ├── database.py             # SQLite сховище (data/chessmind.db, 8 таблиць)
+│   ├── auth.py                 # scrypt, HS256 JWT, Refresh-ротація, CSRF, RBAC, Google OAuth
+│   ├── chess_core.py           # Повні правила шахів FIDE на Python (FEN, SAN, UCI, нічиї)
+│   ├── stockfish_engine.py     # UCI-процес Stockfish 19 WASM, MultiPV, стилі, антиповторення, softmax
+│   ├── ai_gateway.py           # AI Gateway, Circuit Breaker, квоти, Gemini/OpenAI/Anthropic/Mock
+│   ├── analysis_service.py     # Асинхронний постаналіз партій + PlayerStatsService
+│   ├── pdf_service.py          # Генерація PDF-звітів з векторним графіком оцінки
+│   ├── game_service.py         # Ігрові режими (classic, blitz, rapid, puzzle, survival, challenge, custom)
+│   ├── telemetry.py            # Кільцевий буфер логів + SSE підписка
+│   └── server.py               # Багатопотоковий Python HTTP/SSE сервер (127.0.0.1:8001)
+├── server.ts                   # Тонкий Vite + WebSocket edge-сервер (порт 3000)
+├── ChessMind_Architecture_Documentation.json # Повний технічний аудит і Q&A до захисту
+├── .env.example                # Шаблон змінних середовища
+└── package.json
 ```
 
-## Встановлення
+## Як скачати і запустити локально
 
-Потрібно мати встановлений Python 3.13 або сумісну версію.
+### Вимоги
+- **Node.js** `>= 20` (рекомендовано `22+`)
+- **Python** `>= 3.11` (додаткових `pip`-пакетів не потрібно!)
 
-Клонування репозиторію:
+### Кроки запуску
 
-```powershell
-git clone https://github.com/mmatko2027-afk/ChessMind.git
-cd ChessMind
-```
+1. Встановити Node-залежності (Vite, React, Three.js, Stockfish 19 WASM, `@google/genai`, `ws`):
+   ```bash
+   npm install
+   ```
+2. Скопіювати `.env.example` у `.env` і за потреби вказати `GEMINI_API_KEY`:
+   ```bash
+   cp .env.example .env
+   ```
+3. Запустити у режимі розробки (однією командою стартують і Node UI/WS, і Python-сервер):
+   ```bash
+   npm run dev
+   ```
+4. Відкрити у браузері: `http://localhost:3000`
 
-Створення віртуального середовища:
-
-```powershell
-python -m venv .venv
-```
-
-Активація:
-
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-Встановлення залежностей:
-
-```powershell
-pip install -r requirements.txt
-```
-
-## Налаштування
-
-Створіть файл `.env` на основі `.env.example`.
-
-У ньому можна налаштувати:
-
-- AI-провайдера;
-- назву моделі;
-- API-ключ;
-- адресу API;
-- час очікування відповіді;
-- ліміт запитів;
-- денний бюджет;
-- шлях до бази даних.
-
-Для роботи з реальною моделлю Gemini потрібно вказати власний API-ключ.
-
-Для входу адміністратора задайте `ADMIN_EMAIL`, `ADMIN_NAME` та `ADMIN_LOGIN_SECRET`
-у `frontend/.env`. Секрет має бути приватним і містити щонайменше 32 символи.
-
-Не публікуйте файл `.env` і не додавайте API-ключ до GitHub.
-
-## Запуск
-
-### Основний повний застосунок (рекомендовано)
-
-Основна версія ChessMind знаходиться у каталозі `frontend/`: Express API,
-WebSocket-шахи, React інтерфейс, автентифікація та адмін-панель запускаються
-одним Node.js-сервером.
-
-```powershell
-cd frontend
-npm install
-npm run dev
-```
-
-Застосунок буде доступний за адресою:
-
-```text
-http://localhost:8000
-```
-
-Для production-збірки:
-
-```powershell
-cd frontend
+### Production-збірка
+```bash
 npm run build
-npm start
+NODE_ENV=production npm start
 ```
-
-Перед запуском скопіюйте `frontend/.env.example` у `frontend/.env` і заповніть
-потрібні значення. Для повного режиму зі штучним інтелектом потрібний
-`GEMINI_API_KEY` або інші налаштовані провайдери. Без ключа застосунок може
-працювати у mock/fallback режимі.
-
-### Окремий Python FastAPI backend
-
-Це окремий/старий API для тренера та експериментів, а не backend для повного
-React-інтерфейсу. Його `/api/auth/login` — тимчасовий вхід за ім'ям, а
-`/api/auth/register` і `/api/auth/refresh` не реалізовані. Тому не відкривайте
-React-застосунок через порт `8000`: для реєстрації, входу, ігрової історії та
-адмін-панелі використовуйте основний Node.js-запуск вище.
-
-Для запуску Python API окремо (за потреби):
-
-```powershell
-uvicorn app.main:app --reload --port 8001
-```
-
-Python API буде доступне за адресою:
-
-```text
-http://127.0.0.1:8001
-```
-
-Інтерактивна документація API:
-
-```text
-http://127.0.0.1:8001/docs
-```
-
-## Тестування
-
-Для запуску автоматизованих тестів:
-
-```powershell
-python -m pytest -v
-```
-
-## Перевірка AI-моделі
-
-Для окремої перевірки підключення Gemini використовується:
-
-```powershell
-python check_gemini.py
-```
-
-Під час тестування моделі `gemini-3.1-flash-lite` було виконано п'ять запитів.
-
-Результат:
-
-- Успішні запити: 5 із 5.
-- Середній час відповіді: 3.494 секунди.
-- Загальна кількість токенів: 2378.
-
-Детальні результати наведено у файлі `docs/measurements.md`.
-
-## Документація
-
-- `docs/passport.md` — паспорт проєкту.
-- `docs/architecture.md` — архітектура системи.
-- `docs/api.md` — опис API.
-- `docs/measurements.md` — результати вимірювань.
-- `docs/backlog.md` — список завдань.
-- `AI_USAGE.md` — правила використання штучного інтелекту.
-
-## Обмеження
-
-ChessMind призначений для навчання шахів і пояснення шахових понять.
-
-AI-модель може помилятися, тому її відповіді не слід вважати гарантовано правильними. Для перевірки легальності ходів і точного аналізу позицій у майбутньому може бути інтегрований спеціалізований шаховий рушій.
-
-## Статус проєкту
-
-Проєкт перебуває на етапі розробки та тестування.

@@ -1,0 +1,445 @@
+// скрипт TypeScript для запуску гібридного серверу ChessMind, який проксіює REST API та WebSocket-з'єднання до Python-бекенду, керує процесом Python, обробляє аутентифікацію користувачів та інтегрується з Gemini Live Voice Coach через @google/genai.
+import 'dotenv/config';
+import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import express, { type Request, type Response } from 'express';
+import { WebSocketServer, type WebSocket } from 'ws';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const PYTHON_PORT = Number(process.env.PYTHON_BACKEND_PORT) || 8001;
+const PYTHON_HOST = '127.0.0.1';
+const GEMINI_VOICE_MODEL =
+  process.env.GEMINI_LIVE_MODEL?.trim() ||
+  process.env.GEMINI_VOICE_MODEL?.trim() ||
+  'gemini-3.8-live';
+
+let pythonProc: ChildProcess | null = null;
+let shuttingDown = false;
+
+function startPythonBackend(): void {
+  const pyBin = process.env.PYTHON_BIN || 'python3';
+  pythonProc = spawn(pyBin, ['-u', '-m', 'backend.server'], {
+    cwd: __dirname,
+    env: {
+      ...process.env,
+      PYTHON_BACKEND_PORT: String(PYTHON_PORT),
+      PYTHONUTF8: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  pythonProc.stdout?.on('data', (chunk: Buffer) => {
+    const text = chunk.toString('utf-8').trim();
+    if (text) console.log(`[python] ${text}`);
+  });
+  pythonProc.stderr?.on('data', (chunk: Buffer) => {
+    const text = chunk.toString('utf-8').trim();
+    if (text) console.error(`[python:err] ${text}`);
+  });
+  pythonProc.on('exit', (code) => {
+    if (!shuttingDown) {
+      console.error(`[python] backend exited with code ${code}; restarting in 1s...`);
+      setTimeout(startPythonBackend, 1000);
+    }
+  });
+}
+
+async function waitForPythonHealth(timeoutMs = 10000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const ok = await new Promise<boolean>((resolve) => {
+        const req = http.get(
+          { hostname: PYTHON_HOST, port: PYTHON_PORT, path: '/health', timeout: 800 },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode === 200);
+          },
+        );
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => {
+          req.destroy();
+          resolve(false);
+        });
+      });
+      if (ok) return;
+    } catch {
+      // Retry
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Python backend did not respond on ${PYTHON_HOST}:${PYTHON_PORT}`);
+}
+
+function proxyToPython(req: Request, res: Response): void {
+  const headers: http.OutgoingHttpHeaders = { ...req.headers };
+  delete headers.connection;
+  headers['x-forwarded-host'] = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+  headers['x-forwarded-proto'] =
+    req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http');
+
+  const proxyReq = http.request(
+    {
+      hostname: PYTHON_HOST,
+      port: PYTHON_PORT,
+      path: req.originalUrl,
+      method: req.method,
+      headers,
+    },
+    (proxyRes) => {
+      res.status(proxyRes.statusCode || 502);
+      for (const [k, v] of Object.entries(proxyRes.headers)) {
+        if (v !== undefined && k.toLowerCase() !== 'transfer-encoding') {
+          res.setHeader(k, v);
+        }
+      }
+      if (typeof res.flushHeaders === 'function') {
+        res.flushHeaders();
+      }
+      proxyRes.pipe(res);
+    },
+  );
+
+  proxyReq.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(502).json({
+        error: {
+          kind: 'python_backend_unavailable',
+          message: `Python backend недоступний: ${err.message}`,
+          retryable: true,
+          request_id: String(req.header('X-Request-ID') || '-'),
+        },
+      });
+    } else {
+      res.end();
+    }
+  });
+
+  req.pipe(proxyReq);
+}
+
+async function callPythonJson<T>(
+  method: string,
+  targetPath: string,
+  headers: Record<string, string>,
+  body?: unknown,
+): Promise<{ status: number; data: T }> {
+  const payload = body !== undefined ? JSON.stringify(body) : undefined;
+  return new Promise((resolve, reject) => {
+    const reqHeaders: http.OutgoingHttpHeaders = { ...headers };
+    if (payload !== undefined) {
+      reqHeaders['content-type'] = 'application/json';
+      reqHeaders['content-length'] = Buffer.byteLength(payload);
+    }
+    const req = http.request(
+      {
+        hostname: PYTHON_HOST,
+        port: PYTHON_PORT,
+        path: targetPath,
+        method,
+        headers: reqHeaders,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf-8');
+          try {
+            resolve({ status: res.statusCode || 500, data: JSON.parse(text) as T });
+          } catch {
+            resolve({ status: res.statusCode || 500, data: {} as T });
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
+}
+
+function extractWsAuthHeaders(req: http.IncomingMessage): { headers: Record<string, string>; token: string } {
+  const urlObj = new URL(req.url || '/', 'http://localhost');
+  const token = urlObj.searchParams.get('token') || '';
+  const headers: Record<string, string> = {};
+  if (req.headers.cookie) headers.cookie = req.headers.cookie;
+  if (token) headers.authorization = `Bearer ${token}`;
+  return { headers, token };
+}
+
+async function startServer() {
+  startPythonBackend();
+  await waitForPythonHealth();
+
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Proxy REST, SSE telemetry, PDF exports, and Health directly to Python backend
+  app.all('/health', proxyToPython);
+  app.use('/api', proxyToPython);
+
+  const distPath = path.resolve(__dirname, 'dist');
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distPath);
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: process.env.DISABLE_HMR !== 'true' },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const server = http.createServer(app);
+  const gameWss = new WebSocketServer({ noServer: true });
+  const liveWss = new WebSocketServer({ noServer: true });
+
+  // WebSocket 1: Chess Moves -> bridged to authoritative Python backend
+  gameWss.on('connection', async (ws: WebSocket, req: http.IncomingMessage) => {
+    const pathname = (req.url || '').split('?')[0];
+    const gameId = decodeURIComponent(pathname.replace('/ws/games/', ''));
+    const { headers } = extractWsAuthHeaders(req);
+
+    try {
+      const authRes = await callPythonJson<{ game?: unknown; error?: { message: string } }>(
+        'GET',
+        `/internal/ws/auth?game_id=${encodeURIComponent(gameId)}`,
+        headers,
+      );
+      if (authRes.status !== 200 || !authRes.data.game) {
+        ws.send(
+          JSON.stringify({
+            type: 'error',
+            payload: authRes.data.error || {
+              kind: 'unauthorized',
+              message: 'Доступ до WebSocket гри відхилено.',
+              retryable: false,
+              request_id: '-',
+            },
+          }),
+        );
+        ws.close();
+        return;
+      }
+      ws.send(JSON.stringify({ type: 'game_state', payload: authRes.data.game }));
+    } catch {
+      ws.close();
+      return;
+    }
+
+    ws.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as { type?: string; move?: string };
+        if (msg.type === 'sync') {
+          const syncRes = await callPythonJson<{ game?: unknown }>(
+            'GET',
+            `/internal/ws/auth?game_id=${encodeURIComponent(gameId)}`,
+            headers,
+          );
+          if (syncRes.status === 200 && syncRes.data.game) {
+            ws.send(JSON.stringify({ type: 'game_state', payload: syncRes.data.game }));
+          }
+        } else if (msg.type === 'make_move' && msg.move) {
+          const mvRes = await callPythonJson<{ error?: unknown }>(
+            'POST',
+            `/internal/ws/games/${encodeURIComponent(gameId)}/move`,
+            headers,
+            { move: msg.move },
+          );
+          if (mvRes.status === 200) {
+            ws.send(JSON.stringify({ type: 'move_applied', payload: mvRes.data }));
+          } else {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                payload: mvRes.data.error || {
+                  kind: 'move_failed',
+                  message: 'Не вдалося виконати хід.',
+                  retryable: false,
+                  request_id: '-',
+                },
+              }),
+            );
+          }
+        }
+      } catch {
+        // Ignore malformed messages
+      }
+    });
+  });
+
+  // WebSocket 2: Gemini Live Voice Coach (server-side @google/genai, authorized via Python)
+  liveWss.on('connection', async (clientWs: WebSocket, req: http.IncomingMessage) => {
+    const { headers } = extractWsAuthHeaders(req);
+    try {
+      const authRes = await callPythonJson<{ user?: { username?: string } }>('GET', '/internal/ws/auth', headers);
+      if (authRes.status !== 200 || !authRes.data.user) {
+        clientWs.send(JSON.stringify({ type: 'error', message: 'Необхідна авторизація для голосового тренера.' }));
+        clientWs.close();
+        return;
+      }
+    } catch {
+      clientWs.close();
+      return;
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      clientWs.send(
+        JSON.stringify({
+          type: 'error',
+          message: 'GEMINI_API_KEY не налаштовано на сервері. Додайте ключ у Secrets для голосового режиму.',
+        }),
+      );
+      clientWs.close();
+      return;
+    }
+
+    const aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        apiVersion: 'v1beta',
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    type LiveSessionType = Awaited<ReturnType<typeof aiClient.live.connect>>;
+    let liveSession: LiveSessionType | null = null;
+
+    try {
+      liveSession = await aiClient.live.connect({
+        model: GEMINI_VOICE_MODEL,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          systemInstruction:
+            'Ти — живий українськомовний шаховий тренер ChessMind. Відповідай лаконічно (2-3 речення), по суті, спираючись виключно на переданий контекст FEN і рівень гравця.',
+        },
+        callbacks: {
+          onmessage: (message: LiveServerMessage) => {
+            if (clientWs.readyState !== clientWs.OPEN) return;
+            const content = message.serverContent;
+            if (content?.inputTranscription?.text) {
+              clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
+            }
+            if (content?.outputTranscription?.text) {
+              clientWs.send(JSON.stringify({ outputTranscript: content.outputTranscription.text }));
+            }
+            const parts = content?.modelTurn?.parts || [];
+            for (const part of parts) {
+              if (part.inlineData?.data) {
+                clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+              }
+            }
+            if (content?.interrupted) {
+              clientWs.send(JSON.stringify({ interrupted: true }));
+            }
+          },
+          onerror: (error) => {
+            clientWs.send(
+              JSON.stringify({
+                type: 'error',
+                message: `Збій голосового каналу Gemini Live (${crypto.randomUUID().slice(0, 8)}): ${error.message.slice(0, 200)}`,
+              }),
+            );
+          },
+        },
+      });
+      clientWs.send(JSON.stringify({ type: 'ready', model: GEMINI_VOICE_MODEL }));
+    } catch (err) {
+      clientWs.send(
+        JSON.stringify({
+          type: 'error',
+          message: `Не вдалося запустити Gemini Live: ${err instanceof Error ? err.message : 'error'}`,
+        }),
+      );
+      clientWs.close();
+      return;
+    }
+
+    clientWs.on('message', (raw) => {
+      if (!liveSession) return;
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          audio?: string;
+          fen?: string;
+          level?: string;
+          last_mistake?: string | null;
+        };
+        if (msg.type === 'audio' && msg.audio) {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } else if (msg.type === 'context' && msg.fen) {
+          const ctxText = `Поточна позиція FEN: ${msg.fen}. Рівень: ${msg.level ?? 'intermediate'}.${
+            msg.last_mistake ? ` Останнє зауваження Stockfish: ${msg.last_mistake}` : ''
+          }`;
+          liveSession.sendRealtimeInput({ text: ctxText });
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    });
+
+    clientWs.on('close', () => {
+      try {
+        liveSession?.close();
+      } catch {
+        // Ignore close errors
+      }
+    });
+  });
+
+  server.on('upgrade', (request, socket, head) => {
+    const pathname = (request.url || '').split('?')[0];
+    if (pathname.startsWith('/ws/games/')) {
+      gameWss.handleUpgrade(request, socket, head, (ws) => {
+        gameWss.emit('connection', ws, request);
+      });
+    } else if (pathname === '/ws/live-coach') {
+      liveWss.handleUpgrade(request, socket, head, (ws) => {
+        liveWss.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`ChessMind Hybrid listening on http://0.0.0.0:${PORT} (Python logic on :${PYTHON_PORT})`);
+  });
+
+  const cleanup = () => {
+    shuttingDown = true;
+    try {
+      pythonProc?.kill('SIGTERM');
+    } catch {
+      // Ignore
+    }
+    process.exit(0);
+  };
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start ChessMind Hybrid:', err);
+  process.exit(1);
+});

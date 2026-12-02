@@ -1,0 +1,136 @@
+# Функція telemetry.py відповідає за збір та обробку телеметричних даних у бекенді. Вона включає функції для ведення журналів, реєстрації клієнтів SSE (Server-Sent Events), а також для збору та оновлення метрик виконання.
+from __future__ import annotations
+
+import queue
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from .config import FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL
+
+STARTED_AT = time.time()
+
+_lock = threading.Lock()
+_logs: list[dict[str, Any]] = []
+_sse_clients: set[queue.Queue[dict[str, Any]]] = set()
+
+_runtime_metrics: dict[str, Any] = {
+    "total_http_requests": 0,
+    "error_count": 0,
+    "total_latency_ms": 0.0,
+    "active_model": PRIMARY_TEXT_MODEL,
+    "primary_model": PRIMARY_TEXT_MODEL,
+    "fallback_model": FALLBACK_TEXT_MODEL,
+    "fallback_triggered_count": 0,
+}
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def utc_today_key() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def utc_month_key() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def emit_telemetry(
+    level: str,
+    message: str,
+    request_id: str = "-",
+    *,
+    component: str = "service",
+    method: str | None = None,
+    path: str | None = None,
+    status_code: int | None = None,
+    duration_ms: int | None = None,
+) -> dict[str, Any]:
+    now_iso = utc_now_iso()
+    entry: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "timestamp": now_iso,
+        "level": level if level in ("INFO", "WARNING", "ERROR") else "INFO",
+        "request_id": request_id or "-",
+        "message": message,
+        "formatted": f"[{now_iso}] [{level}] [{component}] (req:{request_id or '-'}) {message}",
+        "component": component,
+    }
+    if method is not None:
+        entry["method"] = method
+    if path is not None:
+        entry["path"] = path
+    if status_code is not None:
+        entry["status_code"] = status_code
+    if duration_ms is not None:
+        entry["duration_ms"] = duration_ms
+
+    with _lock:
+        _logs.append(entry)
+        if len(_logs) > 350:
+            del _logs[: len(_logs) - 350]
+        clients = list(_sse_clients)
+
+    for q in clients:
+        try:
+            q.put_nowait(entry)
+        except queue.Full:
+            pass
+    return entry
+
+
+def record_http_metric(status_code: int, duration_ms: int) -> None:
+    with _lock:
+        _runtime_metrics["total_http_requests"] += 1
+        _runtime_metrics["total_latency_ms"] += max(0, duration_ms)
+        if status_code >= 400:
+            _runtime_metrics["error_count"] += 1
+
+
+def update_active_models(
+    *,
+    active_model: str | None = None,
+    primary_model: str | None = None,
+    fallback_model: str | None = None,
+    increment_fallback: bool = False,
+) -> None:
+    with _lock:
+        if active_model:
+            _runtime_metrics["active_model"] = active_model
+        if primary_model:
+            _runtime_metrics["primary_model"] = primary_model
+        if fallback_model:
+            _runtime_metrics["fallback_model"] = fallback_model
+        if increment_fallback:
+            _runtime_metrics["fallback_triggered_count"] += 1
+
+
+def get_runtime_metrics() -> dict[str, Any]:
+    with _lock:
+        return dict(_runtime_metrics)
+
+
+def get_telemetry_logs() -> list[dict[str, Any]]:
+    with _lock:
+        return list(_logs)
+
+
+def clear_telemetry_logs() -> None:
+    with _lock:
+        _logs.clear()
+
+
+def register_sse_client() -> queue.Queue[dict[str, Any]]:
+    q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=200)
+    with _lock:
+        _sse_clients.add(q)
+    return q
+
+
+def unregister_sse_client(q: queue.Queue[dict[str, Any]]) -> None:
+    with _lock:
+        _sse_clients.discard(q)

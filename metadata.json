@@ -1,0 +1,6 @@
+{
+  "name": "ChessMind 3D",
+  "description": "Гібридні 3D-шахи (React Three.js UI + Python серверна логіка) зі Stockfish 19, SQLite, постаналізом партій та AI-тренером Gemini.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

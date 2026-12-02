@@ -1,6 +1,0 @@
-{
-  "name": "ChessMind 3D",
-  "description": "Мінімалістичні 3D-шахи з аналізом Stockfish у реальному часі, адаптивним рівнем та розмовним AI-тренером.",
-  "requestFramePermissions": ["microphone"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
