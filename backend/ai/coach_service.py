@@ -82,7 +82,6 @@ class ChessService:
     def generate_hint(
         self,
         game,
-        user: dict[str, Any] | None = None,
         request_id: str | None = None
     ) -> dict[str, Any]:
         ctx, eval_snap = orchestrator.prepare_context(
@@ -124,40 +123,27 @@ class ChessService:
             eval_text = "оцінка недоступна"
 
         move_text = best_san or best_uci or "ходу не знайдено"
-        coach: dict[str, Any] | None = None
-        if user is not None:
-            try:
-                coach = ai_gateway.generate_coach_response(
-                    ctx,
-                    user=user,
-                    auto_fallback=True,
-                    request_id=request_id or "-",
-                )
-            except ProviderError:
-                coach = None
-
-        if coach is None:
-            coach = {
-                "answer": (
-                    f"Stockfish 19 проаналізував позицію на глибині {eval_snap.get('depth') or 0}. "
-                    f"Оцінка: {eval_text}. Найкраще продовження за рушієм: {move_text}."
-                ),
-                "suggestion": f"Розгляньте хід {move_text}." if best_san or best_uci else "У цій позиції немає доступного ходу.",
-                "suggested_move": best_san or best_uci or "",
-                "suggestion_valid": bool(best_san),
-                "matches_stockfish": bool(best_san),
-                "request_id": request_id,
-                "has_enough_data": True,
-                "missing_information": [],
-                "provider": "stockfish",
-                "model": "Stockfish 19",
-                "fallback_used": False,
-                "latency_ms": 0,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "cost": 0.0,
-                "stockfish_hint": best_san or best_uci,
-            }
+        coach = {
+            "answer": (
+                f"Stockfish 19 проаналізував позицію на глибині {eval_snap.get('depth') or 0}. "
+                f"Оцінка: {eval_text}. Найкраще продовження за рушієм: {move_text}."
+            ),
+            "suggestion": f"Розгляньте хід {move_text}." if best_san or best_uci else "У цій позиції немає доступного ходу.",
+            "suggested_move": best_san or best_uci or "",
+            "suggestion_valid": bool(best_san),
+            "matches_stockfish": bool(best_san),
+            "request_id": request_id,
+            "has_enough_data": True,
+            "missing_information": [],
+            "provider": "stockfish",
+            "model": "Stockfish 19",
+            "fallback_used": False,
+            "latency_ms": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+            "stockfish_hint": best_san or best_uci,
+        }
         return {
             "hint_move": hint_move,
             "engine_eval": {

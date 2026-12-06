@@ -18,11 +18,7 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
             handler._send_error(403, "forbidden", "Доступ до чужої партії заборонено.", req_id)
             return True
         try:
-            hint_res = chess_service.generate_hint(
-                g,
-                user=user,
-                request_id=req_id
-            )
+            hint_res = chess_service.generate_hint(g, request_id=req_id)
             handler._send_json(200, hint_res, request_id=req_id)
         except ProviderError as pe:
             handler._send_error(pe.status_code, pe.kind, pe.message, req_id, retryable=pe.retryable)

@@ -4,7 +4,6 @@ import unittest
 from unittest.mock import patch
 
 from backend.ai.coach_service import ai_gateway, chess_service, orchestrator
-from backend.ai.errors import ProviderError
 from backend.ai.gateway import validate_coach_suggestion
 from backend.ai.prompts import build_coach_user_prompt, parse_structured_coach_json
 from backend.chess_core import ChessBoard, START_FEN
@@ -32,38 +31,8 @@ class CoachContextTests(unittest.TestCase):
         self.assertIn("e2e4", context["legal_moves_uci"])
         self.assertIn("e4", context["legal_moves_san"])
 
-    def test_hint_uses_ai_explanation_and_stockfish_move(self) -> None:
+    def test_hint_uses_stockfish_without_calling_ai_provider(self) -> None:
         game = {"fen": START_FEN, "level": "intermediate", "moves": []}
-        user = {"user_id": "test", "email": "test@example.test", "username": "Test"}
-        eval_result = {
-            "bestmove": "e2e4",
-            "evaluation": 0.3,
-            "mate": None,
-            "depth": 10,
-            "source": "stockfish-19-local",
-        }
-        coach = {
-            "answer": "Розвивайте фігуру, щоб контролювати центр.",
-            "suggestion": "Хід допомагає зайняти центр.",
-            "suggested_move": "e4",
-            "provider": "gemini",
-        }
-
-        with (
-            patch("backend.ai.coach_service.evaluate_position", return_value=eval_result),
-            patch.object(ai_gateway, "generate_coach_response", return_value=coach) as generate,
-        ):
-            result = chess_service.generate_hint(game, user=user, request_id="test")
-
-        generate.assert_called_once()
-        self.assertEqual(generate.call_args.kwargs["user"], user)
-        self.assertTrue(generate.call_args.kwargs["auto_fallback"])
-        self.assertEqual(result["hint_move"]["san"], "e4")
-        self.assertEqual(result["coach"], coach)
-
-    def test_hint_falls_back_to_stockfish_when_ai_provider_fails(self) -> None:
-        game = {"fen": START_FEN, "level": "intermediate", "moves": []}
-        user = {"user_id": "test", "email": "test@example.test", "username": "Test"}
         eval_result = {
             "bestmove": "e2e4",
             "evaluation": 0.3,
@@ -74,16 +43,14 @@ class CoachContextTests(unittest.TestCase):
 
         with (
             patch("backend.ai.coach_service.evaluate_position", return_value=eval_result),
-            patch.object(
-                ai_gateway,
-                "generate_coach_response",
-                side_effect=ProviderError("rate_limit", "AI unavailable", 429, True),
-            ),
+            patch.object(ai_gateway, "generate_coach_response") as generate,
         ):
-            result = chess_service.generate_hint(game, user=user, request_id="test")
+            result = chess_service.generate_hint(game, request_id="test")
 
+        generate.assert_not_called()
         self.assertEqual(result["hint_move"]["san"], "e4")
         self.assertEqual(result["coach"]["provider"], "stockfish")
+        self.assertEqual(result["coach"]["model"], "Stockfish 19")
         self.assertEqual(result["coach"]["suggested_move"], "e4")
         self.assertIn("Stockfish 19", result["coach"]["answer"])
 
