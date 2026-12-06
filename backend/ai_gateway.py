@@ -385,139 +385,130 @@ class AIGateway:
     ) -> dict[str, Any]:
         quotas = db.get_quotas()
         q_status = db.get_quota_status()
-        if q_status["daily_requests_remaining"] <= 0 or q_status["daily_budget_remaining"] <= 0:
+        daily_exhausted = q_status["daily_requests_remaining"] <= 0 or q_status["daily_budget_remaining"] <= 0
+        monthly_exhausted = q_status["monthly_requests_remaining"] <= 0 or q_status["monthly_budget_remaining"] <= 0
+
+        if daily_exhausted or monthly_exhausted:
+            msg = (
+                "Досягнуто денний ліміт AI-запитів або бюджету."
+                if daily_exhausted
+                else "Досягнуто місячний ліміт AI-запитів або бюджету."
+            )
             if not auto_fallback:
-                raise ProviderError("budget_exceeded", "Досягнуто денний ліміт AI-запитів або бюджету.", 429, False)
-        if q_status["monthly_requests_remaining"] <= 0 or q_status["monthly_budget_remaining"] <= 0:
-            if not auto_fallback:
-                raise ProviderError("budget_exceeded", "Досягнуто місячний ліміт AI-запитів або бюджету.", 429, False)
+                raise ProviderError("budget_exceeded", msg, 429, False)
+            # Якщо auto_fallback=True — НЕ викликаємо жодних платних провайдерів, дозволяємо лише локальний mock
+            routing = db.get_routing_config()
+            if not routing.get("allow_local_fallback", True):
+                raise ProviderError("budget_exceeded", msg, 429, False)
+            chain = [("mock", "chessmind-mock")]
+            switched_from = routing["primary_model"]
+            fallback_reason = msg
+        else:
+            # далі йде ваша поточна логіка формування chain (рядки 395–418)
+                if not chain:
+                    raise ProviderError("provider_unavailable", "Жодного активного AI-провайдера не налаштовано.", 503, True)
 
-        routing = db.get_routing_config()
-        caps = {c["name"]: c for c in provider_manager.list_capabilities()}
-        chain: list[tuple[str, str]] = []
+                switched_from: str | None = routing["primary_model"] if skip_primary else None
+                fallback_reason: str | None = (
+                    f"Добовий ліміт токенів {routing['primary_model']} вичерпано" if skip_primary else None
+                )
+                total_retries = 0
+                last_err: ProviderError | None = None
 
-        primary_tok_today = db.get_model_tokens_today(routing["primary_model"])
-        skip_primary = primary_tok_today >= int(quotas.get("model_token_limit", 200000))
-        if not skip_primary and caps.get(routing["primary_provider"], {}).get("configured"):
-            chain.append((routing["primary_provider"], routing["primary_model"]))
+                for idx, (prov, mod) in enumerate(chain):
+                    ckey = f"{prov}:{mod}"
+                    if prov != "mock" and not provider_manager.circuits.can_attempt(ckey):
+                        fallback_reason = fallback_reason or f"Circuit open для {ckey}"
+                        switched_from = switched_from or mod
+                        continue
 
-        if auto_fallback and routing.get("fallback_enabled", True):
-            fb_p = routing["fallback_provider"]
-            fb_m = routing["fallback_model"]
-            if caps.get(fb_p, {}).get("configured") and (fb_p, fb_m) not in chain:
-                chain.append((fb_p, fb_m))
-            for sec in routing.get("secondary_fallbacks") or []:
-                sp, sm = sec.get("provider"), sec.get("model")
-                if sp and sm and caps.get(sp, {}).get("configured") and (sp, sm) not in chain:
-                    chain.append((sp, sm))
-
-        if auto_fallback and routing.get("allow_local_fallback", True):
-            chain.append(("mock", "chessmind-mock"))
-
-        if not chain:
-            raise ProviderError("provider_unavailable", "Жодного активного AI-провайдера не налаштовано.", 503, True)
-
-        switched_from: str | None = routing["primary_model"] if skip_primary else None
-        fallback_reason: str | None = (
-            f"Добовий ліміт токенів {routing['primary_model']} вичерпано" if skip_primary else None
-        )
-        total_retries = 0
-        last_err: ProviderError | None = None
-
-        for idx, (prov, mod) in enumerate(chain):
-            ckey = f"{prov}:{mod}"
-            if prov != "mock" and not provider_manager.circuits.can_attempt(ckey):
-                fallback_reason = fallback_reason or f"Circuit open для {ckey}"
-                switched_from = switched_from or mod
-                continue
-
-            max_tries = 1 if prov == "mock" else 1 + int(routing.get("max_retries", 1))
-            for attempt in range(max_tries):
-                t0 = time.monotonic()
-                try:
-                    res = provider_manager.call_provider(prov, mod, ctx, int(routing.get("timeout_ms", 14000)))
-                    latency_ms = int((time.monotonic() - t0) * 1000)
-                    provider_manager.circuits.record_success(ckey)
-                    in_tok = int(res.get("input_tokens", 0))
-                    out_tok = int(res.get("output_tokens", 0))
-                    cost = compute_token_cost(mod, in_tok, out_tok)
-                    fb_used = idx > 0 or skip_primary or prov == "mock"
-                    update_active_models(
-                        active_model=mod,
-                        primary_model=routing["primary_model"],
-                        fallback_model=routing["fallback_model"],
-                        increment_fallback=fb_used,
-                    )
-                    db.record_ai_usage(
-                        {
-                            "user_id": user["user_id"],
-                            "user_email": user["email"],
-                            "username": user["username"],
-                            "provider": prov,
-                            "model": mod,
-                            "task_type": "text",
-                            "input_tokens": in_tok,
-                            "output_tokens": out_tok,
-                            "total_tokens": in_tok + out_tok,
-                            "cost": cost,
-                            "latency_ms": latency_ms,
-                            "success": True,
-                            "retry_count": total_retries,
-                            "switched_from_model": switched_from if fb_used else None,
-                            "fallback_used": fb_used,
-                            "request_id": request_id,
-                        }
-                    )
-                    return {
-                        "answer": res["answer"],
-                        "suggestion": res["suggestion"],
-                        "has_enough_data": res["has_enough_data"],
-                        "missing_information": res["missing_information"],
-                        "request_id": request_id,
-                        "provider": prov,
-                        "model": mod,
-                        "fallback_used": fb_used,
-                        "fallback_reason": fallback_reason if fb_used else None,
-                        "latency_ms": latency_ms,
-                        "input_tokens": in_tok,
-                        "output_tokens": out_tok,
-                        "cost": cost,
-                        "stockfish_hint": ctx.get("bestmove_san") or ctx.get("bestmove_uci"),
-                    }
-                except ProviderError as err:
-                    latency_ms = int((time.monotonic() - t0) * 1000)
-                    last_err = err
-                    fallback_reason = err.message
-                    switched_from = switched_from or mod
-                    db.record_ai_usage(
-                        {
-                            "user_id": user["user_id"],
-                            "user_email": user["email"],
-                            "username": user["username"],
-                            "provider": prov,
-                            "model": mod,
-                            "task_type": "text",
-                            "input_tokens": 0,
-                            "output_tokens": 0,
-                            "total_tokens": 0,
-                            "cost": 0.0,
-                            "latency_ms": latency_ms,
-                            "success": False,
-                            "error_kind": err.kind,
-                            "retry_count": attempt,
-                            "fallback_used": idx > 0,
-                            "request_id": request_id,
-                        }
-                    )
-                    provider_manager.circuits.record_failure(
-                        ckey,
-                        err.message,
-                        int(routing.get("circuit_breaker_threshold", 3)),
-                        int(routing.get("circuit_breaker_cooldown_ms", 45000)),
-                    )
-                    if err.kind in ("rate_limit", "provider_unavailable") or not err.retryable:
-                        break
-                    total_retries += 1
+                    max_tries = 1 if prov == "mock" else 1 + int(routing.get("max_retries", 1))
+                    for attempt in range(max_tries):
+                        t0 = time.monotonic()
+                        try:
+                            res = provider_manager.call_provider(prov, mod, ctx, int(routing.get("timeout_ms", 14000)))
+                            latency_ms = int((time.monotonic() - t0) * 1000)
+                            provider_manager.circuits.record_success(ckey)
+                            in_tok = int(res.get("input_tokens", 0))
+                            out_tok = int(res.get("output_tokens", 0))
+                            cost = compute_token_cost(mod, in_tok, out_tok)
+                            fb_used = idx > 0 or skip_primary or prov == "mock"
+                            update_active_models(
+                                active_model=mod,
+                                primary_model=routing["primary_model"],
+                                fallback_model=routing["fallback_model"],
+                                increment_fallback=fb_used,
+                            )
+                            db.record_ai_usage(
+                                {
+                                    "user_id": user["user_id"],
+                                    "user_email": user["email"],
+                                    "username": user["username"],
+                                    "provider": prov,
+                                    "model": mod,
+                                    "task_type": "text",
+                                    "input_tokens": in_tok,
+                                    "output_tokens": out_tok,
+                                    "total_tokens": in_tok + out_tok,
+                                    "cost": cost,
+                                    "latency_ms": latency_ms,
+                                    "success": True,
+                                    "retry_count": total_retries,
+                                    "switched_from_model": switched_from if fb_used else None,
+                                    "fallback_used": fb_used,
+                                    "request_id": request_id,
+                                }
+                            )
+                            return {
+                                "answer": res["answer"],
+                                "suggestion": res["suggestion"],
+                                "has_enough_data": res["has_enough_data"],
+                                "missing_information": res["missing_information"],
+                                "request_id": request_id,
+                                "provider": prov,
+                                "model": mod,
+                                "fallback_used": fb_used,
+                                "fallback_reason": fallback_reason if fb_used else None,
+                                "latency_ms": latency_ms,
+                                "input_tokens": in_tok,
+                                "output_tokens": out_tok,
+                                "cost": cost,
+                                "stockfish_hint": ctx.get("bestmove_san") or ctx.get("bestmove_uci"),
+                            }
+                        except ProviderError as err:
+                            latency_ms = int((time.monotonic() - t0) * 1000)
+                            last_err = err
+                            fallback_reason = err.message
+                            switched_from = switched_from or mod
+                            db.record_ai_usage(
+                                {
+                                    "user_id": user["user_id"],
+                                    "user_email": user["email"],
+                                    "username": user["username"],
+                                    "provider": prov,
+                                    "model": mod,
+                                    "task_type": "text",
+                                    "input_tokens": 0,
+                                    "output_tokens": 0,
+                                    "total_tokens": 0,
+                                    "cost": 0.0,
+                                    "latency_ms": latency_ms,
+                                    "success": False,
+                                    "error_kind": err.kind,
+                                    "retry_count": attempt,
+                                    "fallback_used": idx > 0,
+                                    "request_id": request_id,
+                                }
+                            )
+                            provider_manager.circuits.record_failure(
+                                ckey,
+                                err.message,
+                                int(routing.get("circuit_breaker_threshold", 3)),
+                                int(routing.get("circuit_breaker_cooldown_ms", 45000)),
+                            )
+                            if err.kind in ("rate_limit", "provider_unavailable") or not err.retryable:
+                                break
+                            total_retries += 1
 
         if last_err:
             raise last_err

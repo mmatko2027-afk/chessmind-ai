@@ -83,6 +83,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
         if length <= 0:
             return {}
         raw = self.rfile.read(min(length, 15 * 1024 * 1024))
+        self._body_drained = True
         try:
             data = json.loads(raw.decode("utf-8"))
             return data if isinstance(data, dict) else {}
@@ -149,7 +150,8 @@ class ChessMindHandler(BaseHTTPRequestHandler):
         self.send_header("X-Request-ID", request_id)
         self.end_headers()
         self.wfile.write(data)
-
+        self._body_drained = True
+    
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -912,7 +914,8 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                         request_id=req_id,
                     )
                     return
-
+            
+        
             self._send_error(404, "not_found", f"Маршрут {method} {path} не знайдено.", req_id)
         except Exception as exc:
             emit_telemetry("ERROR", f"Unhandled Python server error: {exc}", req_id, component="api")

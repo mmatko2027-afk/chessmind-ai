@@ -25,7 +25,7 @@ let pythonProc: ChildProcess | null = null;
 let shuttingDown = false;
 
 function startPythonBackend(): void {
-  const pyBin = process.env.PYTHON_BIN || 'python3';
+  const pyBin = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
   pythonProc = spawn(pyBin, ['-u', '-m', 'backend.server'], {
     cwd: __dirname,
     env: {

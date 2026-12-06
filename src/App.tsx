@@ -111,7 +111,7 @@ export default function App() {
   // Auth state
   const [authChecked, setAuthChecked] = useState(false);
   const [user, setUser] = useState<UserSession | null>(null);
-  const [authMode, setAuthMode] = useState<AuthMode>('admin');
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [loginName, setLoginName] = useState('');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -1022,20 +1022,6 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setAuthMode('admin');
-                  setLoginError(null);
-                }}
-                className={`py-1.5 rounded-md font-medium transition-colors ${
-                  authMode === 'admin'
-                    ? 'bg-[#1E2638] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Адмін
-              </button>
-              <button
-                type="button"
-                onClick={() => {
                   setAuthMode('login');
                   setLoginError(null);
                 }}
@@ -1061,6 +1047,22 @@ export default function App() {
               >
                 Реєстрація
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('admin');
+                  setLoginError(null);
+                }}
+                className={`py-1.5 rounded-md font-medium transition-colors ${
+                  authMode === 'admin'
+                    ? 'bg-[#1E2638] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Адмін
+              </button>
+              
+              
             </div>
 
             <form onSubmit={handleAuthSubmit} className="space-y-3">
