@@ -194,6 +194,7 @@ class AIProviderManager:
         return {
             "answer": answer,
             "suggestion": suggestion,
+            "suggested_move": best_san,
             "has_enough_data": True,
             "missing_information": [],
             "input_tokens": 0,

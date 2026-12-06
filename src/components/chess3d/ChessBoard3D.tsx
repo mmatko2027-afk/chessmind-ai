@@ -13,6 +13,14 @@ import {
   type PieceColor,
   type PieceType,
 } from './pieceFactory';
+import {
+  createBoardFrameTexture,
+  createWoodSquareTexture,
+  FILES,
+  squareToWorld,
+  SQUARE_SIZE,
+} from './boardGeometry';
+import { attachBoardInteraction } from './useBoardInteraction';
 
 import type { SelectedPieceInfo } from '../../utils/pieceGuides';
 
@@ -36,87 +44,6 @@ interface ChessBoard3DProps {
   capturedWhite: string[];
   capturedBlack: string[];
   status: string;
-}
-
-const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
-const SQUARE_SIZE = 1.0;
-
-function squareToWorld(square: string): [number, number] {
-  const fileIdx = FILES.indexOf(square[0] as (typeof FILES)[number]);
-  const rankIdx = Number(square[1]) - 1; // 0..7
-  const x = (fileIdx - 3.5) * SQUARE_SIZE;
-  const z = (3.5 - rankIdx) * SQUARE_SIZE;
-  return [x, z];
-}
-
-function createWoodSquareTexture(isLight: boolean, maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = isLight ? '#DEC8A4' : '#583B28';
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Procedural subtle wood grain lines
-  for (let i = 0; i < 65; i++) {
-    const y = (i / 65) * 256;
-    ctx.strokeStyle = isLight
-      ? `rgba(148, 108, 66, ${0.04 + (i % 5) * 0.015})`
-      : `rgba(26, 15, 9, ${0.09 + (i % 4) * 0.025})`;
-    ctx.lineWidth = 1 + (i % 3);
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(85, y + Math.sin(i) * 4, 170, y - Math.cos(i) * 4, 256, y);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
-
-function createBoardFrameTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 1024;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#241812';
-  ctx.fillRect(0, 0, 1024, 1024);
-
-  // Subtle brass inlay border
-  ctx.strokeStyle = 'rgba(212, 163, 89, 0.48)';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(52, 52, 920, 920);
-
-  // Coordinate labels A-H and 1-8 along the wooden border
-  ctx.fillStyle = '#D4A359';
-  ctx.font = '600 26px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  const boardPx = 880;
-  const start = (1024 - boardPx) / 2;
-  const step = boardPx / 8;
-
-  for (let i = 0; i < 8; i++) {
-    const fileChar = FILES[i].toUpperCase();
-    const x = start + step * (i + 0.5);
-    ctx.fillText(fileChar, x, 992);
-    ctx.fillText(fileChar, x, 32);
-
-    const rankChar = String(8 - i);
-    const y = start + step * (i + 0.5);
-    ctx.fillText(rankChar, 30, y);
-    ctx.fillText(rankChar, 994, y);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
 }
 
 const PIECE_UNICODE: Record<string, string> = {
@@ -638,93 +565,22 @@ export function ChessBoard3D({
       requestRenderRef.current();
     });
 
-    // Raycasting for clicking squares & pieces
-    const raycaster = new THREE.Raycaster();
-    raycaster.layers.set(1);
-    const pointer = new THREE.Vector2();
-    let pointerDownPos = { x: 0, y: 0 };
-
-    const onPointerDown = (e: PointerEvent) => {
-      pointerDownPos = { x: e.clientX, y: e.clientY };
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (disabledRef.current) return;
-      // Ignore drags (OrbitControls rotation)
-      const dx = e.clientX - pointerDownPos.x;
-      const dy = e.clientY - pointerDownPos.y;
-      if (Math.hypot(dx, dy) > 6) return;
-
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(squareHitMeshes, false);
-      if (hits.length === 0) return;
-
-      const clickedSquare = hits[0].object.userData.square as string;
-      const chess = new Chess(fenRef.current);
-      const currentSel = selectedRef.current;
-
-      if (currentSel) {
-        if (currentSel === clickedSquare) {
-          setSelectedSquare(null);
-          setLegalTargets([]);
-          setCaptureTargets([]);
-          onSelectPieceRef.current?.(null);
-          return;
-        }
-
-        const legalMoves = chess.moves({ square: currentSel as Square, verbose: true });
-        const matched = legalMoves.filter((m) => m.to === clickedSquare);
-        if (matched.length > 0) {
-          const needsPromo = matched.some((m) => Boolean(m.promotion));
-          if (needsPromo) {
-            setPromotionPending({ from: currentSel, to: clickedSquare });
-          } else {
-            onAttemptMoveRef.current(currentSel, clickedSquare);
-          }
-          setSelectedSquare(null);
-          setLegalTargets([]);
-          setCaptureTargets([]);
-          onSelectPieceRef.current?.(null);
-          return;
-        }
-      }
-
-      // Otherwise check if user clicked one of the active side's pieces
-      const piece = chess.get(clickedSquare as Square);
-      const allowedColor =
-        opponentRef.current === 'human'
-          ? chess.turn()
-          : playerColorRef.current === 'white'
-            ? 'w'
-            : 'b';
-      if (piece && piece.color === chess.turn() && piece.color === allowedColor) {
-        const moves = chess.moves({ square: clickedSquare as Square, verbose: true });
-        const quiet = moves.filter((m) => !m.captured).map((m) => m.to);
-        const caps = moves.filter((m) => Boolean(m.captured)).map((m) => m.to);
-        setSelectedSquare(clickedSquare);
-        setLegalTargets(quiet);
-        setCaptureTargets(caps);
-        onSelectPieceRef.current?.({
-          square: clickedSquare,
-          type: piece.type,
-          color: piece.color,
-          legalCount: quiet.length,
-          captureCount: caps.length,
-        });
-      } else {
-        setSelectedSquare(null);
-        setLegalTargets([]);
-        setCaptureTargets([]);
-        onSelectPieceRef.current?.(null);
-      }
-    };
-
-    renderer.domElement.addEventListener('pointerdown', onPointerDown);
-    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    const detachBoardInteraction = attachBoardInteraction({
+      canvas: renderer.domElement,
+      camera,
+      squareHitMeshes,
+      getFen: () => fenRef.current,
+      getSelectedSquare: () => selectedRef.current,
+      isDisabled: () => disabledRef.current,
+      getPlayerColor: () => playerColorRef.current,
+      getOpponent: () => opponentRef.current,
+      setSelectedSquare,
+      setLegalTargets,
+      setCaptureTargets,
+      setPromotionPending,
+      onAttemptMove: (from, to) => onAttemptMoveRef.current(from, to),
+      onSelectPiece: (info) => onSelectPieceRef.current?.(info),
+    });
 
     // Context Loss Handling
     const onContextLost = (e: Event) => {
@@ -859,8 +715,7 @@ export function ChessBoard3D({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
-      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
-      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      detachBoardInteraction();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();

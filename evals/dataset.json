@@ -111,7 +111,7 @@
     "id": "promotion-endgame",
     "mode": "explain",
     "level": "intermediate",
-    "fen": "8/P7/8/8/8/8/4k3/4K3 w - - 0 1",
+    "fen": "8/P7/8/8/8/5k2/8/4K3 w - - 0 1",
     "question": "Оціни гонку пішаків і можливість перетворення.",
     "expected_moves": [],
     "is_injection": false

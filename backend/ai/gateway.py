@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import time
 from typing import Any
 
@@ -12,56 +11,61 @@ from .prompts import PROMPT_VERSION
 from .providers import provider_manager
 
 
-MOVE_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9])"
-    r"([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?"
-    r"|O-O-O|O-O|0-0-0|0-0"
-    r"|[a-h][1-8][a-h][1-8][qrbn]?)"
-    r"(?![A-Za-z0-9])"
-)
+def _normalize_move(move: str) -> str:
+    return move.strip().replace("0-0-0", "O-O-O").replace("0-0", "O-O")
+
+
+def _canonical_legal_move(
+    candidate: str,
+    legal_san: list[str],
+    legal_uci: list[str],
+) -> str | None:
+    normalized = _normalize_move(candidate)
+    if not normalized:
+        return None
+
+    san_without_suffix = normalized.rstrip("+#")
+    for san in legal_san:
+        if san_without_suffix == _normalize_move(san).rstrip("+#"):
+            return san
+
+    normalized_uci = normalized.lower()
+    for san, uci in zip(legal_san, legal_uci):
+        if normalized_uci == uci.lower():
+            return san
+    return None
+
 
 def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
-    legal_san = set(ctx.get("legal_moves_san") or [])
-    legal_uci = set(ctx.get("legal_moves_uci") or [])
-
-    best_move = ctx.get("bestmove_san") or ctx.get("bestmove_uci") or ""
+    legal_san = list(ctx.get("legal_moves_san") or [])
+    legal_uci = list(ctx.get("legal_moves_uci") or [])
+    best_move = str(ctx.get("bestmove_san") or ctx.get("bestmove_uci") or "").strip()
+    best_legal_move = _canonical_legal_move(best_move, legal_san, legal_uci) or best_move
+    selected_move = _canonical_legal_move(str(res.get("suggested_move") or ""), legal_san, legal_uci)
     suggestion_text = str(res.get("suggestion") or "").strip()
 
-    candidates = MOVE_TOKEN_RE.findall(suggestion_text)
-
-    normalized_candidates = []
-
-    for candidate in candidates:
-        candidate = candidate.replace("0-0-0", "O-O-O")
-        candidate = candidate.replace("0-0", "O-O")
-        normalized_candidates.append(candidate)
-
-    candidates = normalized_candidates
-
-    legal_found = [
-        move for move in candidates
-        if move in legal_san or move in legal_uci
-    ]
-
-    invalid_found = [
-        move for move in candidates
-        if move not in legal_san and move not in legal_uci
-    ]
-
-    if best_move and (invalid_found or not legal_found):
-        suggestion_text = (
-            f"Розгляньте перевірений легальний хід "
-            f"{best_move} (рекомендація Stockfish)."
-        )
+    if selected_move is None:
         suggestion_valid = False
-        matches_stockfish = True
+        if best_legal_move:
+            suggestion_text = (
+                f"Розгляньте перевірений легальний хід "
+                f"{best_legal_move} (рекомендація Stockfish)."
+            )
+            selected_move = best_legal_move
     else:
-        suggestion_valid = bool(legal_found)
-        matches_stockfish = bool(best_move and best_move in legal_found)
+        suggestion_valid = True
+
+    matches_stockfish = bool(
+        selected_move
+        and best_legal_move
+        and _normalize_move(selected_move).rstrip("+#")
+        == _normalize_move(best_legal_move).rstrip("+#")
+    )
 
     return {
         **res,
         "suggestion": suggestion_text,
+        "suggested_move": selected_move or str(res.get("suggested_move") or "").strip(),
         "suggestion_valid": suggestion_valid,
         "matches_stockfish": matches_stockfish,
     }
@@ -195,6 +199,7 @@ class AIGateway:
                     return {
                         "answer": res["answer"],
                         "suggestion": res["suggestion"],
+                        "suggested_move": res["suggested_move"],
                         "has_enough_data": res["has_enough_data"],
                         "missing_information": res["missing_information"],
                         "request_id": request_id,

@@ -147,13 +147,13 @@ export function AdminPanel({
     aiRouting?.config.primary_provider ?? 'gemini',
   );
   const [primaryModelInput, setPrimaryModelInput] = useState(
-    aiRouting?.config.primary_model ?? 'gemini-4-hydrogen',
+    aiRouting?.config.primary_model ?? 'gemini-3.1-flash-lite',
   );
   const [fallbackProvInput, setFallbackProvInput] = useState(
     aiRouting?.config.fallback_provider ?? 'gemini',
   );
   const [fallbackModelInput, setFallbackModelInput] = useState(
-    aiRouting?.config.fallback_model ?? 'gemini-3.1-flash-lite',
+    aiRouting?.config.fallback_model ?? 'gemini-4-neon',
   );
   const [fallbackEnabledInput, setFallbackEnabledInput] = useState(
     aiRouting?.config.fallback_enabled ?? true,

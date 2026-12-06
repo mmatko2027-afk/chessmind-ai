@@ -225,6 +225,10 @@ export interface CoachRequest {
 export interface CoachResponse {
   answer: string;
   suggestion: string;
+  suggested_move?: string;
+  suggestion_valid?: boolean;
+  matches_stockfish?: boolean;
+  prompt_version?: string;
   request_id: string;
   has_enough_data: boolean;
   missing_information: string[];

@@ -17,10 +17,10 @@ PYTHON_BACKEND_PORT = int(os.environ.get("PYTHON_BACKEND_PORT", "8001"))
 PRIMARY_TEXT_MODEL = (
     os.environ.get("GEMINI_PRIMARY_MODEL", "")
     or os.environ.get("GEMINI_MODEL", "")
-).strip() or "gemini-4-hydrogen"
+).strip() or "gemini-3.1-flash-lite"
 FALLBACK_TEXT_MODEL = (
-    os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite").strip()
-    or "gemini-3.1-flash-lite"
+    os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-4-neon").strip()
+    or "gemini-4-neon"
 )
 SECONDARY_TEXT_MODEL = os.environ.get("GEMINI_SECONDARY_MODEL", "").strip()
 GEMINI_VOICE_MODEL = (

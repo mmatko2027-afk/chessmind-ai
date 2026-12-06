@@ -9,4 +9,3 @@ coverage/
 __pycache__/
 *.pyc
 data/
-/evals/report.md
