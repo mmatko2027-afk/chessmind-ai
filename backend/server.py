@@ -89,6 +89,34 @@ class ChessMindHandler(BaseHTTPRequestHandler):
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}
+    def _drain_unread_body(self) -> None:
+        if getattr(self, "_body_drained", False):
+            return
+
+        self._body_drained = True
+
+        try:
+            length = int(self.headers.get("content-length") or "0")
+        except ValueError:
+            length = 0
+
+        if length <= 0:
+            return
+
+        if length > 15 * 1024 * 1024:
+            self.close_connection = True
+            return
+
+        remaining = length
+
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 65536))
+
+            if not chunk:
+                self.close_connection = True
+                break
+
+            remaining -= len(chunk)
 
     def _send_json(
         self,
@@ -153,6 +181,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
         self._body_drained = True
     
     def _dispatch(self, method: str) -> None:
+        self._body_drained = False
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -213,6 +242,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 if game_id:
                     game = db.get_game(game_id)
                     if not game:
+                        self._drain_unread_body()
                         self._send_error(404, "game_not_found", "Партію не знайдено.", req_id)
                         return
                     if user["role"] != "admin" and game["owner_id"] != user["user_id"]:
@@ -231,9 +261,11 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 game_id = urllib.parse.unquote(m_ws_move.group(1))
                 game = db.get_game(game_id)
                 if not game:
+                    self._drain_unread_body()
                     self._send_error(404, "game_not_found", "Партію не знайдено.", req_id)
                     return
                 if user["role"] != "admin" and game["owner_id"] != user["user_id"]:
+                    self._drain_unread_body()
                     self._send_error(403, "forbidden", "Немає доступу до цієї партії.", req_id)
                     return
                 body = self._read_json()
