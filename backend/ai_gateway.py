@@ -21,6 +21,7 @@ from .config import (
     get_anthropic_api_key,
     get_gemini_api_key,
     get_openai_api_key,
+
 )
 from .database import db
 from .stockfish_engine import evaluate_position
@@ -34,80 +35,6 @@ class ProviderError(Exception):
         self.message = message
         self.status_code = status_code
         self.retryable = retryable
-
-
-LEVEL_TONES = {
-    "beginner": "Початківець: пояснюй просто, дружньо і без складної термінології; акцентуй на безпеці фігур і базових ідеях.",
-    "intermediate": "Середній: поєднуй зрозумілі тактичні мотиви (вилка, зв'язка, відкритий шах) із базовим позиційним планом.",
-    "advanced": "Високий: давай чіткі стратегічні та тактичні аргументи (структура пішаків, слабкі поля, ініціатива, темп).",
-    "expert": "Експерт: аналізуй стисло й професійно, спирайся на конкретні варіанти, профілактику та динамічну компенсацію.",
-}
-
-COACH_RESPONSE_SCHEMA = {
-    "type": "OBJECT",
-    "properties": {
-        "answer": {"type": "STRING", "description": "Пряма відповідь українською мовою (2-4 речення)."},
-        "suggestion": {"type": "STRING", "description": "Конкретний рекомендований наступний хід або план дій."},
-        "has_enough_data": {"type": "BOOLEAN"},
-        "missing_information": {"type": "ARRAY", "items": {"type": "STRING"}},
-    },
-    "required": ["answer", "suggestion", "has_enough_data", "missing_information"],
-}
-
-
-def build_coach_system_instruction(level: str, mode: str) -> str:
-    tone = LEVEL_TONES.get(level, LEVEL_TONES["intermediate"])
-    task_hint = (
-        "Ти надаєш гравцю підказку для поточного ходу, пояснюючи ЧОМУ хід хороший, а не просто називаючи клітинку."
-        if mode == "hint"
-        else "Ти відповідаєш на запитання шахіста щодо поточної позиції на дошці."
-    )
-    return (
-        "Ти — ChessMind AI, досвідчений українськомовний шаховий тренер. "
-        f"{task_hint}\n"
-        f"Профіль учня: {tone}\n"
-        "Опирайся на оцінку Stockfish і контекст останніх ходів, не вигадуй нелегальних ходів.\n"
-        "Відповідай ТІЛЬКИ валідним JSON з ключами: answer, suggestion, has_enough_data, missing_information."
-    )
-
-
-def build_coach_user_prompt(ctx: dict[str, Any]) -> str:
-    parts = [
-        f"Поточний FEN: {ctx['fen']}",
-        f"Черга ходу: {ctx['side_to_move']}",
-        f"Режим: {ctx['mode']}",
-    ]
-    if ctx.get("bestmove_san"):
-        parts.append(f"Найкращий хід за Stockfish: {ctx['bestmove_san']} ({ctx.get('bestmove_uci')})")
-    if ctx.get("eval_cp") is not None:
-        parts.append(f"Оцінка Stockfish (з боку Білих): {ctx['eval_cp'] / 100.0:+.2f} пішаків")
-    if ctx.get("mate") is not None:
-        parts.append(f"Форсований мат у {ctx['mate']} ходів")
-    if ctx.get("move_history"):
-        parts.append(f"Останні півходи партії: {', '.join(ctx['move_history'])}")
-    if ctx.get("legal_sample"):
-        parts.append(f"Приклади легальних ходів: {', '.join(ctx['legal_sample'])}")
-    parts.append(f"Запит гравця: {ctx['question']}")
-    return "\n".join(parts)
-
-
-def parse_structured_coach_json(raw_text: str) -> dict[str, Any]:
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    try:
-        data = json.loads(cleaned)
-    except Exception as exc:
-        raise ProviderError("invalid_response", f"Невалідний JSON від AI-провайдера: {exc}", 502, True)
-    if not isinstance(data, dict) or not data.get("answer"):
-        raise ProviderError("invalid_response", "Відповідь AI не містить обов'язкового поля answer.", 502, True)
-    return {
-        "answer": str(data.get("answer") or "").strip(),
-        "suggestion": str(data.get("suggestion") or "").strip(),
-        "has_enough_data": bool(data.get("has_enough_data", True)),
-        "missing_information": [str(x) for x in (data.get("missing_information") or []) if x],
-    }
 
 
 @dataclass
@@ -383,6 +310,8 @@ class AIGateway:
         user: dict[str, Any],
         auto_fallback: bool = True,
         request_id: str = "-",
+        
+        
     ) -> dict[str, Any]:
         quotas = db.get_quotas()
         q_status = db.get_quota_status()
@@ -596,13 +525,26 @@ class ChessOrchestrator:
         depth: int = 10,
         simulate_error: str = "none",
         request_id: str = "-",
+        
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         board = ChessBoard(fen)
         eval_snap = evaluate_position(fen, depth=depth, multi_pv=1, request_id=request_id)
         best_uci = eval_snap.get("bestmove")
         best_san = board.uci_to_san(best_uci) if best_uci else None
         eval_cp = int(round(eval_snap["evaluation"] * 100)) if eval_snap.get("evaluation") is not None else None
+        all_legal = board.legal_moves()
 
+        legal_san_all = [
+            board.move_to_san(m, all_legal)
+            for m in all_legal
+        ]
+
+        legal_uci_all = [
+            m.uci()
+            for m in all_legal
+        ]
+
+        legal_sample = legal_san_all[:10]
         # Зберігаємо останні 12 ходів у SAN або UCI форматі для контексту підказки.
         move_history = [str(m.get("san") or m.get("uci")) for m in (moves or [])[-12:]]
         legal_sample = [board.move_to_san(m) for m in board.legal_moves()[:10]]
@@ -620,6 +562,8 @@ class ChessOrchestrator:
             "move_history": move_history,
             "legal_sample": legal_sample,
             "simulate_error": simulate_error,
+            "legal_moves_san": legal_san_all,
+            "legal_moves_uci": legal_uci_all,
         }
         return ctx, eval_snap
 
@@ -630,9 +574,9 @@ orchestrator = ChessOrchestrator()
 class ChessService:
     def generate_hint(
         self,
-        game: dict[str, Any],
-        *,
-        request_id: str = "-",
+        game,
+        user: dict[str, Any] | None = None,
+        request_id: str | None = None
     ) -> dict[str, Any]:
         ctx, eval_snap = orchestrator.prepare_context(
             fen=game["fen"],
