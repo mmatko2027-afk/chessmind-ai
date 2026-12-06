@@ -54,12 +54,10 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
             f"{best_move} (рекомендація Stockfish)."
         )
         suggestion_valid = False
+        matches_stockfish = True
     else:
         suggestion_valid = bool(legal_found)
-
-    matches_stockfish = bool(
-        best_move and best_move in legal_found
-    )
+        matches_stockfish = bool(best_move and best_move in legal_found)
 
     return {
         **res,

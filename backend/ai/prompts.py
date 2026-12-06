@@ -20,7 +20,10 @@ COACH_RESPONSE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
         "answer": {"type": "STRING", "description": "Пряма відповідь українською мовою (2-4 речення)."},
-        "suggestion": {"type": "STRING", "description": "Конкретний рекомендований наступний хід або план дій."},
+        "suggestion": {
+            "type": "STRING",
+            "description": "Починай з одного конкретного легального ходу в SAN-нотації (напр. e4, Nf3, O-O, Qxf7#) і коротко додай його ідею.",
+        },
         "has_enough_data": {"type": "BOOLEAN"},
         "missing_information": {"type": "ARRAY", "items": {"type": "STRING"}},
     },

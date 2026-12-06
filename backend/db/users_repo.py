@@ -11,6 +11,7 @@ from typing import Any
 
 from ..config import DB_PATH, DEFAULT_QUOTAS, DEFAULT_ROUTING_CONFIG, FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL, SECONDARY_TEXT_MODEL
 from ..telemetry import emit_telemetry, get_runtime_metrics, utc_month_key, utc_now_iso, utc_today_key
+from .helpers import compute_recommended_level, compute_xp_level, default_daily_challenge
 
 
 class UsersRepoMixin:

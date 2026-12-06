@@ -126,7 +126,7 @@ npm run dev
    python -m evals.run_eval
    ```
 
-   Результат зберігається в [`evals/last_run.json`](./evals/last_run.json), звіт із таблицею випадків — у [`evals/report.md`](./evals/report.md).
+   Скрипт оцінює випадки з [`evals/dataset.json`](./evals/dataset.json) і після запуску створює `evals/last_run.json` та `evals/report.md`. Живий Gemini-прогін у цій зміні не виконувався.
 
 ### Відомі обмеження
 
