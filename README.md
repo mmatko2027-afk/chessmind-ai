@@ -98,7 +98,7 @@ npm run dev
 
 | Змінна | Модель | Призначення |
 |---|---|---|
-| `GEMINI_PRIMARY_MODEL` | `gemini-3.1-flash-lite` | Основний тренер; ця модель використовувалась у збереженому Gemini-прогоні. |
+| `GEMINI_PRIMARY_MODEL` | `gemini-3.1-flash-lite` | Основний тренер; ця модель використовувалась у збереженому Gemini-прогоні.мінімальна затримка відповіді під час партії, низька вартість $0.25/$1.50 за 1M токенів, підтримка responseSchema, і підтвердження 18/18 на живому прогоні | 
 | `GEMINI_FALLBACK_MODEL` | `gemini-4-neon` | Текстова резервна модель у ланцюжку резервування. |
 | `GEMINI_SECONDARY_MODEL` | `gemini-4-hydrogen` | Додаткова текстова модель у ланцюжку резервування. |
 | `GEMINI_LIVE_MODEL` | `gemini-4-live` | Окрема модель для голосового Live API; не використовується для текстових відповідей із JSON schema. |
@@ -127,7 +127,7 @@ npm run dev
    python -m evals.run_eval
    ```
 
-   Скрипт оцінює випадки з [`evals/dataset.json`](./evals/dataset.json), робить паузу між запитами та один повтор після HTTP 429; результати записуються в [`evals/last_run.json`](./evals/last_run.json) і [`evals/report.md`](./evals/report.md). Останній збережений прогін на `gemini-3.1-flash-lite` дав 10/18 до поточних виправлень (включно з некоректним FEN і помилками валідації); нового живого прогону після них ще не виконували.
+   Актуальний живий прогін на gemini-3.1-flash-lite (coach-v1.2) після виправлення FEN, suggested_move і пауз між запитами дав 18/18 (evals/last_run.json, evals/report.md).
 
 ### Відомі обмеження
 
