@@ -1,8 +1,10 @@
 # Функції для взаємодії з локальним рушієм Stockfish 19, включаючи запуск процесу, аналіз позицій, оцінку ходів гравця та обчислення відповіді AI на основі стилю гри та рівня складності.
 from __future__ import annotations
 
+import atexit
 import json
 import math
+import queue
 import random
 import re
 import shutil
@@ -25,6 +27,8 @@ class LocalStockfishProcess:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
+        self._stdout_lines: queue.Queue[str | None] | None = None
+        self._stdout_reader: threading.Thread | None = None
         self._ready = False
         self._disabled = False
 
@@ -39,14 +43,61 @@ class LocalStockfishProcess:
         return None
 
     def _kill(self) -> None:
-        if self._proc is not None:
+        proc = self._proc
+        if proc is not None:
             try:
-                self._proc.kill()
-                self._proc.wait(timeout=1)
-            except Exception:
-                pass
-            self._proc = None
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                    proc.wait()
+            finally:
+                reader = self._stdout_reader
+                if reader is not None:
+                    reader.join(timeout=1)
+                if reader is None or not reader.is_alive():
+                    for stream in (proc.stdin, proc.stdout):
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except (OSError, ValueError):
+                                pass
+                self._proc = None
+                self._stdout_lines = None
+                self._stdout_reader = None
         self._ready = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill()
+
+    @staticmethod
+    def _pump_stdout(proc: subprocess.Popen[str], lines: queue.Queue[str | None]) -> None:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                lines.put(line)
+        except OSError:
+            if proc.poll() is None:
+                raise
+        finally:
+            lines.put(None)
+
+    @staticmethod
+    def _next_stdout_line(lines: queue.Queue[str | None], timeout_s: float) -> str | None:
+        try:
+            return lines.get(timeout=max(0.0, timeout_s))
+        except queue.Empty:
+            return None
 
     def _ensure_ready(self) -> subprocess.Popen[str]:
         if self._disabled:
@@ -65,20 +116,34 @@ class LocalStockfishProcess:
             [node_bin, str(script)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
         self._proc = proc
         assert proc.stdin is not None and proc.stdout is not None
+        output_lines: queue.Queue[str | None] = queue.Queue()
+        self._stdout_lines = output_lines
+        reader = threading.Thread(
+            target=self._pump_stdout,
+            args=(proc, output_lines),
+            daemon=True,
+        )
+        self._stdout_reader = reader
+        reader.start()
         proc.stdin.write("uci\n")
         proc.stdin.flush()
 
         deadline = time.monotonic() + 6.0
         saw_uciok = False
-        while time.monotonic() < deadline:
-            line = proc.stdout.readline()
-            if not line:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            line = self._next_stdout_line(output_lines, remaining)
+            if line is None:
                 break
             trimmed = line.strip()
             if trimmed == "uciok":
@@ -106,6 +171,9 @@ class LocalStockfishProcess:
         with self._lock:
             proc = self._ensure_ready()
             assert proc.stdin is not None and proc.stdout is not None
+            output_lines = self._stdout_lines
+            if output_lines is None:
+                raise RuntimeError("Stockfish stdout reader is not initialized")
 
             is_black = fen.strip().split(" ")[1:2] == ["b"]
             flip = -1 if is_black else 1
@@ -128,10 +196,16 @@ class LocalStockfishProcess:
             bestmove: str | None = None
             max_depth = 0
             deadline = time.monotonic() + timeout_s
+            timed_out = False
 
-            while time.monotonic() < deadline:
-                line = proc.stdout.readline()
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                line = self._next_stdout_line(output_lines, remaining)
                 if not line:
+                    timed_out = proc.poll() is None
                     break
                 trimmed = line.strip()
                 if not trimmed:
@@ -162,22 +236,29 @@ class LocalStockfishProcess:
                     if len(parts) >= 2 and parts[1] != "(none)":
                         bestmove = parts[1]
                     break
-            else:
+            if timed_out:
                 # Timeout reached: ask Stockfish to stop cleanly
                 try:
                     proc.stdin.write("stop\n")
                     proc.stdin.flush()
                     stop_end = time.monotonic() + 0.8
-                    while time.monotonic() < stop_end:
-                        line = proc.stdout.readline()
+                    got_bestmove = False
+                    while True:
+                        remaining = stop_end - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        line = self._next_stdout_line(output_lines, remaining)
                         if not line:
                             break
                         if line.strip().startswith("bestmove "):
                             parts = line.strip().split()
                             if len(parts) >= 2 and parts[1] != "(none)":
                                 bestmove = parts[1]
+                            got_bestmove = True
                             break
-                except Exception:
+                    if not got_bestmove:
+                        self._kill()
+                except OSError:
                     self._kill()
 
             sorted_lines = [lines_by_pv[k] for k in sorted(lines_by_pv.keys())]
@@ -195,6 +276,7 @@ class LocalStockfishProcess:
 
 
 local_stockfish = LocalStockfishProcess()
+atexit.register(local_stockfish.close)
 
 
 def _query_lichess_cloud_eval(fen: str, multi_pv: int = 3) -> dict[str, Any] | None:
