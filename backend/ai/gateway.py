@@ -13,27 +13,54 @@ from .providers import provider_manager
 
 
 MOVE_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9])([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|O-O-O|O-O|[a-h][1-8][a-h][1-8][qrbn]?)(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9])"
+    r"([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?"
+    r"|O-O-O|O-O|0-0-0|0-0"
+    r"|[a-h][1-8][a-h][1-8][qrbn]?)"
+    r"(?![A-Za-z0-9])"
 )
 
 def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     legal_san = set(ctx.get("legal_moves_san") or [])
     legal_uci = set(ctx.get("legal_moves_uci") or [])
+
     best_move = ctx.get("bestmove_san") or ctx.get("bestmove_uci") or ""
     suggestion_text = str(res.get("suggestion") or "").strip()
 
     candidates = MOVE_TOKEN_RE.findall(suggestion_text)
-    legal_found = [m for m in candidates if m in legal_san or m in legal_uci]
-    invalid_found = [m for m in candidates if m not in legal_san and m not in legal_uci]
 
-    # Якщо модель запропонувала нелегальний хід або взагалі не дала легального ходу за наявності best_move
+    normalized_candidates = []
+
+    for candidate in candidates:
+        candidate = candidate.replace("0-0-0", "O-O-O")
+        candidate = candidate.replace("0-0", "O-O")
+        normalized_candidates.append(candidate)
+
+    candidates = normalized_candidates
+
+    legal_found = [
+        move for move in candidates
+        if move in legal_san or move in legal_uci
+    ]
+
+    invalid_found = [
+        move for move in candidates
+        if move not in legal_san and move not in legal_uci
+    ]
+
     if best_move and (invalid_found or not legal_found):
-        suggestion_text = f"Розгляньте перевірений легальний хід {best_move} (рекомендація Stockfish)."
+        suggestion_text = (
+            f"Розгляньте перевірений легальний хід "
+            f"{best_move} (рекомендація Stockfish)."
+        )
         suggestion_valid = False
     else:
-        suggestion_valid = True
+        suggestion_valid = bool(legal_found)
 
-    matches_stockfish = bool(best_move and (best_move in legal_found or best_move in suggestion_text))
+    matches_stockfish = bool(
+        best_move and best_move in legal_found
+    )
+
     return {
         **res,
         "suggestion": suggestion_text,

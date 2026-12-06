@@ -146,6 +146,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
         *,
         retryable: bool = False,
     ) -> None:
+        self._drain_unread_body()
         self._send_json(
             status,
             {"error": {"kind": kind, "message": message, "retryable": retryable, "request_id": request_id}},
@@ -284,7 +285,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 return
 
             if not user:
-                self._send_error(401, "unauthorized", "???????? ? ??????? ??? ???????.", req_id)
+                self._send_error(401, "unauthorized", "Увійдіть у систему для доступу.", req_id)
                 return
 
             if handle_game_routes(self, method, path, qs, user, req_id):

@@ -2,10 +2,10 @@ import type { AdminPanelTabProps } from '../AdminPanel';
 import type { UsagePeriod } from '../../../types/chessmind';
 
 const PERIOD_LABELS: Array<{ id: UsagePeriod; label: string }> = [
-  { id: 'today', label: '????????' },
-  { id: 'week', label: '???????' },
-  { id: 'month', label: '??????' },
-  { id: 'all', label: '???? ???' },
+  { id: 'today', label: 'Сьогодні' },
+  { id: 'week', label: 'Тиждень' },
+  { id: 'month', label: 'Місяць' },
+  { id: 'all', label: 'Весь час' },
 ];
 
 export function UsageTab(props: AdminPanelTabProps) {
