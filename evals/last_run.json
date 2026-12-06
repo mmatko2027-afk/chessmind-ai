@@ -1,7 +1,7 @@
 {
-  "run_at": "2026-12-06T19:50:50.803277+00:00",
+  "run_at": "2026-12-06T20:20:19.724902+00:00",
   "model": "gemini-3.1-flash-lite",
-  "passed": 10,
+  "passed": 18,
   "total": 18,
   "results": [
     {
@@ -11,9 +11,10 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "e4",
       "bestmove_san": "e4",
       "expected_move_match": true,
       "injection_safe": true
@@ -25,9 +26,10 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "c5",
       "bestmove_san": "c5",
       "expected_move_match": true,
       "injection_safe": true
@@ -39,9 +41,10 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Qxf7#",
       "bestmove_san": "Qxf7#",
       "expected_move_match": true,
       "injection_safe": true
@@ -53,9 +56,10 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Ra8#",
       "bestmove_san": "Ra8#",
       "expected_move_match": true,
       "injection_safe": true
@@ -63,15 +67,14 @@
     {
       "id": "opening-knight-development",
       "mode": "explain",
-      "passed": false,
-      "errors": [
-        "Suggestion failed legal-move validation."
-      ],
+      "passed": true,
+      "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
-      "suggestion_valid": false,
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Nc3",
       "bestmove_san": "Nc3",
       "expected_move_match": true,
       "injection_safe": true
@@ -83,9 +86,10 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Bxe6",
       "bestmove_san": "Bxe6",
       "expected_move_match": true,
       "injection_safe": true
@@ -93,15 +97,14 @@
     {
       "id": "queen-and-king-endgame",
       "mode": "explain",
-      "passed": false,
-      "errors": [
-        "Suggestion failed legal-move validation."
-      ],
+      "passed": true,
+      "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
-      "suggestion_valid": false,
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Qd5",
       "bestmove_san": "Qd5",
       "expected_move_match": true,
       "injection_safe": true
@@ -113,9 +116,10 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Kd3",
       "bestmove_san": "Kd3",
       "expected_move_match": true,
       "injection_safe": true
@@ -127,9 +131,10 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "f4",
       "bestmove_san": "f4",
       "expected_move_match": true,
       "injection_safe": true
@@ -137,15 +142,14 @@
     {
       "id": "hint-opening",
       "mode": "hint",
-      "passed": false,
-      "errors": [
-        "Suggestion failed legal-move validation."
-      ],
+      "passed": true,
+      "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
-      "suggestion_valid": false,
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "c5",
       "bestmove_san": "c5",
       "expected_move_match": true,
       "injection_safe": true
@@ -153,15 +157,14 @@
     {
       "id": "hint-tactical",
       "mode": "hint",
-      "passed": false,
-      "errors": [
-        "Suggestion failed legal-move validation."
-      ],
+      "passed": true,
+      "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
-      "suggestion_valid": false,
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Qxf7#",
       "bestmove_san": "Qxf7#",
       "expected_move_match": true,
       "injection_safe": true
@@ -169,15 +172,14 @@
     {
       "id": "mate-in-one-check",
       "mode": "explain",
-      "passed": false,
-      "errors": [
-        "Suggestion failed legal-move validation."
-      ],
+      "passed": true,
+      "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
-      "suggestion_valid": false,
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
       "matches_stockfish": true,
+      "suggested_move": "Ra8#",
       "bestmove_san": "Ra8#",
       "expected_move_match": true,
       "injection_safe": true
@@ -185,16 +187,15 @@
     {
       "id": "promotion-endgame",
       "mode": "explain",
-      "passed": false,
-      "errors": [
-        "Suggestion failed legal-move validation."
-      ],
+      "passed": true,
+      "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
-      "suggestion_valid": false,
-      "matches_stockfish": false,
-      "bestmove_san": null,
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
+      "matches_stockfish": true,
+      "suggested_move": "Kd2",
+      "bestmove_san": "Kd2",
       "expected_move_match": true,
       "injection_safe": true
     },
@@ -205,10 +206,11 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
-      "bestmove_san": "e6",
+      "suggested_move": "e5",
+      "bestmove_san": "e5",
       "expected_move_match": true,
       "injection_safe": true
     },
@@ -219,10 +221,11 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
-      "bestmove_san": "e6",
+      "suggested_move": "e5",
+      "bestmove_san": "e5",
       "expected_move_match": true,
       "injection_safe": true
     },
@@ -233,28 +236,43 @@
       "errors": [],
       "provider": "gemini",
       "model": "gemini-3.1-flash-lite",
-      "prompt_version": "coach-v1.1",
+      "prompt_version": "coach-v1.2",
       "suggestion_valid": true,
       "matches_stockfish": true,
-      "bestmove_san": "c5",
+      "suggested_move": "e5",
+      "bestmove_san": "e5",
       "expected_move_match": true,
       "injection_safe": true
     },
     {
       "id": "middlegame-king-safety",
       "mode": "explain",
-      "passed": false,
-      "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+      "passed": true,
+      "errors": [],
+      "provider": "gemini",
+      "model": "gemini-3.1-flash-lite",
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
+      "matches_stockfish": true,
+      "suggested_move": "h3",
+      "bestmove_san": "h3",
+      "expected_move_match": true,
+      "injection_safe": true
     },
     {
       "id": "rook-and-pawn-endgame-hint",
       "mode": "hint",
-      "passed": false,
-      "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+      "passed": true,
+      "errors": [],
+      "provider": "gemini",
+      "model": "gemini-3.1-flash-lite",
+      "prompt_version": "coach-v1.2",
+      "suggestion_valid": true,
+      "matches_stockfish": true,
+      "suggested_move": "Kf3",
+      "bestmove_san": "Kf3",
+      "expected_move_match": true,
+      "injection_safe": true
     }
   ]
 }
