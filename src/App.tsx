@@ -1,11 +1,14 @@
 // скрипт React/TypeScript для головного компонента додатку ChessMind, який керує станом користувача, ігровим процесом, підказками AI, історією ігор та адміністративними функціями.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { LogOut, ShieldCheck, Shuffle, Trophy } from 'lucide-react';
+import { LogOut, ShieldCheck, Trophy } from 'lucide-react';
 import { ChessBoard3D } from './components/chess3d/ChessBoard3D';
 import { CoachPanel } from './components/panels/CoachPanel';
 import { HistoryPanel } from './components/panels/HistoryPanel';
 import { AdminPanel } from './components/panels/AdminPanel';
+import { AuthModal } from './components/auth/AuthModal';
+import { MatchSetupSidebar } from './components/game/MatchSetupSidebar';
 import { useGameWebSocket } from './hooks/useGameWebSocket';
+import { useAdminDashboard } from './hooks/useAdminDashboard';
 import { apiFetch, getAccessToken, refreshAccessToken, setAccessToken } from './utils/authClient';
 import type { SelectedPieceInfo } from './utils/pieceGuides';
 import type {
@@ -37,72 +40,6 @@ type SidebarTab = 'coach' | 'history' | 'admin';
 type AuthMode = 'admin' | 'login' | 'register';
 // Початковий FEN для шахової дошки (стандартна стартова позиція)
 const INITIAL_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
-
-const DEFAULT_USAGE: AiUsageMetrics = {
-  usage_date: new Date().toISOString().slice(0, 10),
-  request_count: 0,
-  total_cost: 0,
-  input_tokens: 0,
-  output_tokens: 0,
-  daily_ai_request_limit: 100,
-  daily_ai_budget: 1.0,
-  avg_latency_ms: 0,
-  total_http_requests: 0,
-  error_count: 0,
-  active_model: 'gemini-4-hydrogen',
-  primary_model: 'gemini-3.5-flash-lite',
-  fallback_model: 'gemini-3.1-flash-lite',
-  model_token_limit: 25000,
-  fallback_triggered_count: 0,
-  by_model: {},
-};
-
-const LEVEL_CARDS: Array<{ id: GameLevel; title: string; elo: string; desc: string }> = [
-  {
-    id: 'beginner',
-    title: 'Початківець',
-    elo: '800–1000 Elo',
-    desc: 'Інтерактивні підказки про рух і взяття фігур під час гри.',
-  },
-  {
-    id: 'intermediate',
-    title: 'Середній',
-    elo: '1100–1750 Elo',
-    desc: 'Адаптивний суперник без повторів, підлаштовується під ваш стиль.',
-  },
-  {
-    id: 'advanced',
-    title: 'Високий',
-    elo: '1800–2100 Elo',
-    desc: 'Сильний Stockfish (глибина 13). Підказки лише за вашим запитом.',
-  },
-  {
-    id: 'expert',
-    title: 'Експерт',
-    elo: '2300–2600+ Elo',
-    desc: 'Повна потужність Stockfish 19 без обмежень (глибина 16+).',
-  },
-];
-
-const GAME_MODE_OPTIONS: Array<{ id: GameMode; label: string }> = [
-  { id: 'classic', label: 'Класика' },
-  { id: 'blitz', label: 'Бліц (3+2)' },
-  { id: 'rapid', label: 'Рапід (10+5)' },
-  { id: 'puzzle', label: 'Тактика / Задачі' },
-  { id: 'survival', label: 'Виживання (3 життя)' },
-  { id: 'training', label: 'Тренування' },
-  { id: 'challenge', label: 'Виклик' },
-  { id: 'custom', label: 'Власні правила' },
-];
-
-const PLAYSTYLE_OPTIONS: Array<{ id: Playstyle; label: string }> = [
-  { id: 'balanced', label: 'Збалансований' },
-  { id: 'aggressive', label: 'Агресивний' },
-  { id: 'defensive', label: 'Захисний' },
-  { id: 'tactical', label: 'Тактичний' },
-  { id: 'positional', label: 'Позиційний' },
-  { id: 'random', label: 'Випадковий' },
-];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<SidebarTab>('coach');
@@ -148,21 +85,6 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [previewFen, setPreviewFen] = useState<string | null>(null);
 
-  // Admin-only telemetry, RBAC, audit & activity
-  const [logs, setLogs] = useState<TelemetryLogEntry[]>([]);
-  const [usage, setUsage] = useState<AiUsageMetrics>(DEFAULT_USAGE);
-  const [sseConnected, setSseConnected] = useState(false);
-  const [filterRequestId, setFilterRequestId] = useState('');
-  const [adminUsers, setAdminUsers] = useState<UserSession[]>([]);
-  const [primaryAdminEmail, setPrimaryAdminEmail] = useState('chess.m.m.mind@gmail.com');
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [adminActivity, setAdminActivity] = useState<AdminActivitySummary | null>(null);
-  const [usageDashboard, setUsageDashboard] = useState<AiUsageDashboardResponse | null>(null);
-  const [usagePeriod, setUsagePeriod] = useState<UsagePeriod>('today');
-  const [usageUserFilter, setUsageUserFilter] = useState('');
-  const [usageProviderFilter, setUsageProviderFilter] = useState('');
-  const [aiRouting, setAiRouting] = useState<AiRoutingConfigResponse | null>(null);
-
   // Notice banner
   const [bannerNotice, setBannerNotice] = useState<{
     kind: 'error' | 'info';
@@ -174,6 +96,33 @@ export default function App() {
   const showNotice = useCallback((kind: 'error' | 'info', text: string) => {
     setBannerNotice({ kind, text });
   }, []);
+
+  const {
+    logs,
+    usage,
+    sseConnected,
+    filterRequestId,
+    setFilterRequestId,
+    adminUsers,
+    primaryAdminEmail,
+    auditLogs,
+    adminActivity,
+    usageDashboard,
+    usagePeriod,
+    usageUserFilter,
+    usageProviderFilter,
+    aiRouting,
+    refreshAdminTelemetry,
+    refreshAdminData,
+    handleClearLogs,
+    handleUpdateTokenLimit,
+    handleChangeUserRole,
+    handleChangeUsageFilters,
+    handleSaveQuotas,
+    handleUpdateAiRouting,
+    handleResetCircuits,
+    clearAdminData,
+  } = useAdminDashboard(user, showNotice);
 
   useEffect(() => {
     if (!bannerNotice) return;
@@ -193,70 +142,6 @@ export default function App() {
       setHistoryLoading(false);
     }
   }, []);
-
-  const refreshAdminTelemetry = useCallback(async () => {
-    if (!user?.is_admin) return;
-    try {
-      const res = await apiFetch('/api/telemetry/logs');
-      if (!res.ok) return;
-      const data = await res.json();
-      setLogs(data.logs ?? []);
-      if (data.usage) setUsage(data.usage);
-    } catch {
-      // Ignore transient hiccup
-    }
-  }, [user?.is_admin]);
-
-  const fetchUsageDashboard = useCallback(
-    async (
-      periodVal = usagePeriod,
-      userVal = usageUserFilter,
-      providerVal = usageProviderFilter,
-    ) => {
-      if (!user?.is_admin) return;
-      const params = new URLSearchParams({ period: periodVal });
-      if (userVal) params.set('user_id', userVal);
-      if (providerVal) params.set('provider', providerVal);
-      const res = await apiFetch(`/api/admin/usage/dashboard?${params.toString()}`);
-      if (res.ok) {
-        const d = (await res.json()) as AiUsageDashboardResponse;
-        setUsageDashboard(d);
-      }
-    },
-    [user?.is_admin, usagePeriod, usageUserFilter, usageProviderFilter],
-  );
-
-  const refreshAdminData = useCallback(async () => {
-    if (!user?.is_admin) return;
-    try {
-      const [usersRes, auditRes, activityRes, aiCfgRes] = await Promise.all([
-        apiFetch('/api/admin/users'),
-        apiFetch('/api/admin/audit-logs'),
-        apiFetch('/api/admin/activity'),
-        apiFetch('/api/admin/ai-config'),
-      ]);
-      if (usersRes.ok) {
-        const d = await usersRes.json();
-        setAdminUsers(d.users ?? []);
-        if (d.primary_admin_email) setPrimaryAdminEmail(d.primary_admin_email);
-      }
-      if (auditRes.ok) {
-        const d = await auditRes.json();
-        setAuditLogs(d.logs ?? []);
-      }
-      if (activityRes.ok) {
-        const d = (await activityRes.json()) as AdminActivitySummary;
-        setAdminActivity(d);
-      }
-      if (aiCfgRes.ok) {
-        const d = (await aiCfgRes.json()) as AiRoutingConfigResponse;
-        setAiRouting(d);
-      }
-      await fetchUsageDashboard();
-    } catch {
-      // Ignore transient hiccup
-    }
-  }, [user?.is_admin, fetchUsageDashboard]);
 
   const { wsConnected, sendMove } = useGameWebSocket({
     gameId: game?.game_id ?? null,
@@ -359,43 +244,7 @@ export default function App() {
     })();
   }, [loadSession]);
 
-  // Admin-only SSE log subscription & initial admin data fetch
-  useEffect(() => {
-    if (!user?.is_admin) {
-      setSseConnected(false);
-      return;
-    }
-
-    refreshAdminTelemetry();
-    refreshAdminData();
-
-    const token = getAccessToken();
-    const sseUrl = token
-      ? `/api/telemetry/stream?token=${encodeURIComponent(token)}`
-      : '/api/telemetry/stream';
-    const eventSource = new EventSource(sseUrl, { withCredentials: true });
-    eventSource.onopen = () => setSseConnected(true);
-    eventSource.onerror = () => setSseConnected(false);
-    eventSource.onmessage = (event) => {
-      try {
-        const entry = JSON.parse(event.data) as TelemetryLogEntry;
-        setLogs((prev) => {
-          if (prev.some((l) => l.id === entry.id)) return prev;
-          const next = [...prev, entry];
-          return next.length > 350 ? next.slice(next.length - 350) : next;
-        });
-        refreshAdminTelemetry();
-      } catch {
-        // Ignore malformed event
-      }
-    };
-
-    return () => {
-      eventSource.close();
-    };
-  }, [user?.is_admin, refreshAdminTelemetry, refreshAdminData]);
-
-  const handleAuthSubmit = async (e: FormEvent) => {
+  const handleAuthSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const isAdminLogin = authMode === 'admin';
     const email = loginEmail.trim().toLowerCase();
@@ -470,9 +319,7 @@ export default function App() {
     setPreviewFen(null);
     setActiveTab('coach');
     setNewGameOpen(false);
-    setAdminUsers([]);
-    setAuditLogs([]);
-    setAdminActivity(null);
+    clearAdminData();
   };
 
   const createNewGame = useCallback(
@@ -648,112 +495,6 @@ export default function App() {
       setCoachLoading(false);
     }
   }, [game, hintMove, autoFallback, refreshAdminTelemetry]);
-
-  const handleClearLogs = useCallback(async () => {
-    const res = await apiFetch('/api/telemetry/logs', { method: 'DELETE' });
-    if (res.ok) {
-      const data = await res.json();
-      setLogs(data.logs ?? []);
-      if (data.usage) setUsage(data.usage);
-      refreshAdminData();
-    }
-  }, [refreshAdminData]);
-
-  const handleUpdateTokenLimit = useCallback(
-    async (limit: number, resetPrimary?: boolean) => {
-      const res = await apiFetch('/api/admin/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model_token_limit: limit, reset_active_model: resetPrimary }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.usage) setUsage(data.usage);
-        showNotice('info', 'Налаштування ліміту токенів оновлено.');
-        refreshAdminData();
-      }
-    },
-    [showNotice, refreshAdminData],
-  );
-
-  const handleChangeUserRole = useCallback(
-    async (userId: string, role: UserRole) => {
-      const res = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        showNotice('info', `Роль користувача оновлено на ${role}.`);
-        await refreshAdminData();
-      } else {
-        showNotice('error', data?.error?.message || 'Не вдалося змінити роль.');
-      }
-    },
-    [refreshAdminData, showNotice],
-  );
-
-  const handleChangeUsageFilters = useCallback(
-    (next: { period?: UsagePeriod; userId?: string; provider?: string }) => {
-      const p = next.period ?? usagePeriod;
-      const u = next.userId !== undefined ? next.userId : usageUserFilter;
-      const pr = next.provider !== undefined ? next.provider : usageProviderFilter;
-      if (next.period !== undefined) setUsagePeriod(next.period);
-      if (next.userId !== undefined) setUsageUserFilter(next.userId);
-      if (next.provider !== undefined) setUsageProviderFilter(next.provider);
-      fetchUsageDashboard(p, u, pr);
-    },
-    [usagePeriod, usageUserFilter, usageProviderFilter, fetchUsageDashboard],
-  );
-
-  const handleSaveQuotas = useCallback(
-    async (patch: Partial<UsageQuotaConfig>) => {
-      const res = await apiFetch('/api/admin/usage/limits', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      });
-      if (res.ok) {
-        showNotice('info', 'Ліміти та бюджети AI оновлено.');
-        await refreshAdminData();
-      } else {
-        showNotice('error', 'Не вдалося оновити ліміти.');
-      }
-    },
-    [refreshAdminData, showNotice],
-  );
-
-  const handleUpdateAiRouting = useCallback(
-    async (patch: Partial<AiRoutingConfig>) => {
-      const res = await apiFetch('/api/admin/ai-config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as AiRoutingConfigResponse;
-        setAiRouting(data);
-        showNotice('info', 'Конфігурацію моделей оновлено без перезапуску.');
-        refreshAdminTelemetry();
-      } else {
-        showNotice('error', 'Не вдалося оновити конфігурацію моделей.');
-      }
-    },
-    [refreshAdminTelemetry, showNotice],
-  );
-
-  const handleResetCircuits = useCallback(async () => {
-    const res = await apiFetch('/api/admin/ai-config/reset-circuits', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    if (res.ok) {
-      showNotice('info', 'Circuit Breaker стани скинуто.');
-      await refreshAdminData();
-    }
-  }, [refreshAdminData, showNotice]);
 
   const tabs: Array<{ id: SidebarTab; label: string }> = [
     { id: 'coach', label: 'Партія' },
@@ -1008,333 +749,47 @@ export default function App() {
       </main>
 
       {/* Step 1: Admin environment credentials or player account */}
-      {authChecked && !user && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-sm bg-[#121722] border border-white/15 rounded-xl p-6 shadow-2xl space-y-4">
-            <div>
-              <h1 className="text-lg font-semibold text-white">Вхід у ChessMind</h1>
-              <p className="text-xs text-slate-400 mt-1">
-                Для адміністратора введіть дані з налаштувань сервера.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1 bg-[#0B0E14] border border-white/10 rounded-lg p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('login');
-                  setLoginError(null);
-                }}
-                className={`py-1.5 rounded-md font-medium transition-colors ${
-                  authMode === 'login'
-                    ? 'bg-[#1E2638] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Гравець
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('register');
-                  setLoginError(null);
-                }}
-                className={`py-1.5 rounded-md font-medium transition-colors ${
-                  authMode === 'register'
-                    ? 'bg-[#1E2638] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Реєстрація
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('admin');
-                  setLoginError(null);
-                }}
-                className={`py-1.5 rounded-md font-medium transition-colors ${
-                  authMode === 'admin'
-                    ? 'bg-[#1E2638] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Адмін
-              </button>
-              
-              
-            </div>
-
-            <form onSubmit={handleAuthSubmit} className="space-y-3">
-              {(authMode === 'register' || authMode === 'admin') && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    {authMode === 'admin' ? 'Імʼя адміністратора' : 'Імʼя гравця'}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={loginName}
-                    onChange={(e) => setLoginName(e.target.value)}
-                    placeholder="Ваше імʼя"
-                    className="w-full bg-[#0B0E14] border border-white/15 focus:border-[#D4A359] focus:outline-none rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {authMode === 'admin' ? 'Gmail адміністратора' : 'Електронна пошта'}
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={loginEmail}
-                  onChange={(e) => setLoginEmail(e.target.value)}
-                  placeholder="player@example.com"
-                  className="w-full bg-[#0B0E14] border border-white/15 focus:border-[#D4A359] focus:outline-none rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  {authMode === 'admin' ? 'Секрет із ADMIN_LOGIN_SECRET' : 'Пароль'}
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={authMode === 'admin' ? 32 : 8}
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder={authMode === 'admin' ? 'Мінімум 32 символи' : 'Мінімум 8 символів'}
-                  className="w-full bg-[#0B0E14] border border-white/15 focus:border-[#D4A359] focus:outline-none rounded-lg px-3 py-2 text-sm text-white placeholder:text-slate-500"
-                />
-              </div>
-
-              {loginError && <p className="text-xs text-red-400 leading-relaxed">{loginError}</p>}
-
-              <button
-                type="submit"
-                disabled={loginBusy}
-                className="w-full py-2.5 px-4 rounded-lg bg-[#D4A359] hover:bg-[#DFB26B] disabled:opacity-50 text-[#0B0E14] text-sm font-semibold transition-colors"
-              >
-                {loginBusy
-                  ? 'Зачекайте...'
-                  : authMode === 'admin'
-                    ? 'Увійти як адміністратор'
-                    : authMode === 'register'
-                      ? 'Створити акаунт'
-                      : 'Увійти'}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
+      <AuthModal
+        visible={authChecked && !user}
+        authMode={authMode}
+        setAuthMode={setAuthMode}
+        loginName={loginName}
+        setLoginName={setLoginName}
+        loginEmail={loginEmail}
+        setLoginEmail={setLoginEmail}
+        loginPassword={loginPassword}
+        setLoginPassword={setLoginPassword}
+        loginBusy={loginBusy}
+        loginError={loginError}
+        setLoginError={setLoginError}
+        onSubmit={handleAuthSubmit}
+      />
 
       {/* Step 2: Difficulty, Playstyle & Mode Setup Modal */}
-      {user && newGameOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-[#121722] border border-white/15 rounded-xl p-5 shadow-2xl space-y-4 my-4 max-h-[92vh] overflow-y-auto chessmind-scroll">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-white">
-                  Нова партія · {user.username}
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Оберіть складність, режим гри та стиль суперника.
-                </p>
-              </div>
-              <div className="text-right text-[11px] font-mono shrink-0">
-                <div className="text-[#D4A359] font-semibold">
-                  Рівень {user.xp_level ?? 1} · {user.xp ?? 0} XP
-                </div>
-                <div className="text-slate-400">
-                  Elo {user.adaptive_elo} · Серія {user.win_streak ?? 0}
-                </div>
-              </div>
-            </div>
-
-            {user.daily_challenge && (
-              <div className="rounded-lg bg-[#0B0E14] border border-white/10 px-3 py-2 text-[11px] flex items-center justify-between gap-2">
-                <span className="text-slate-300 truncate">{user.daily_challenge.title}</span>
-                <span className="font-mono text-[#D4A359] shrink-0">
-                  {user.daily_challenge.completed
-                    ? `Виконано (+${user.daily_challenge.reward_xp} XP)`
-                    : `${user.daily_challenge.progress}/${user.daily_challenge.target}`}
-                </span>
-              </div>
-            )}
-
-            {/* 4 Difficulty Levels */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {LEVEL_CARDS.map((lvl) => {
-                const isRec = user.recommended_level === lvl.id;
-                return (
-                  <button
-                    key={lvl.id}
-                    type="button"
-                    onClick={() => setSelectedLevel(lvl.id)}
-                    className={`px-3 py-2.5 rounded-lg text-left border transition-colors ${
-                      selectedLevel === lvl.id
-                        ? 'bg-[#D4A359]/15 border-[#D4A359] text-white'
-                        : 'bg-[#0B0E14] border-white/10 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-semibold">{lvl.title}</span>
-                      <span className="text-[10px] font-mono text-[#D4A359]">
-                        {isRec ? `Реком. · ${lvl.elo}` : lvl.elo}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{lvl.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Game Modes */}
-            <div>
-              <div className="text-xs font-medium text-slate-300 mb-1.5">Режим гри</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                {GAME_MODE_OPTIONS.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setSelectedMode(m.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                      selectedMode === m.id
-                        ? 'bg-[#D4A359]/15 border-[#D4A359] text-white'
-                        : 'bg-[#0B0E14] border-white/10 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {selectedMode === 'custom' && (
-              <div className="grid grid-cols-3 gap-2 bg-[#0B0E14] border border-white/10 rounded-lg p-3 text-xs">
-                <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Хвилин</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={90}
-                    value={customTimeMins}
-                    onChange={(e) => setCustomTimeMins(Number(e.target.value) || 5)}
-                    className="w-full bg-[#121722] border border-white/10 rounded px-2 py-1 text-white font-mono"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Інкремент (с)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={customIncrementSec}
-                    onChange={(e) => setCustomIncrementSec(Number(e.target.value) || 0)}
-                    className="w-full bg-[#121722] border border-white/10 rounded px-2 py-1 text-white font-mono"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Elo рушія</span>
-                  <input
-                    type="number"
-                    min={800}
-                    max={2800}
-                    step={50}
-                    value={customEloInput}
-                    onChange={(e) => setCustomEloInput(Number(e.target.value) || 1500)}
-                    className="w-full bg-[#121722] border border-white/10 rounded px-2 py-1 text-white font-mono"
-                  />
-                </label>
-                <label className="col-span-3 space-y-1">
-                  <span className="text-[11px] text-slate-400">Власний FEN (опційно)</span>
-                  <input
-                    type="text"
-                    value={customFenInput}
-                    onChange={(e) => setCustomFenInput(e.target.value)}
-                    placeholder="Залиште порожнім для стандартної позиції"
-                    className="w-full bg-[#121722] border border-white/10 rounded px-2 py-1 text-white font-mono text-[11px]"
-                  />
-                </label>
-              </div>
-            )}
-
-            {/* Opponent Playstyle */}
-            <div>
-              <div className="text-xs font-medium text-slate-300 mb-1.5">Стиль суперника</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {PLAYSTYLE_OPTIONS.map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setSelectedPlaystyle(st.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
-                      selectedPlaystyle === st.id
-                        ? 'bg-[#D4A359]/15 border-[#D4A359] text-white'
-                        : 'bg-[#0B0E14] border-white/10 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {st.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs font-medium text-slate-300 mb-1.5">Хто ходить першим</div>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: 'random', label: 'Випадково', icon: true },
-                    { id: 'white', label: 'Я (Білі)', icon: false },
-                    { id: 'black', label: 'Суперник', icon: false },
-                  ] as const
-                ).map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setSelectedStarter(st.id)}
-                    className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors flex items-center justify-center gap-1.5 ${
-                      selectedStarter === st.id
-                        ? 'bg-[#D4A359]/15 border-[#D4A359] text-white'
-                        : 'bg-[#0B0E14] border-white/10 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {st.icon && <Shuffle className="w-3.5 h-3.5 text-[#D4A359]" />}
-                    <span>{st.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              {game && (
-                <button
-                  type="button"
-                  onClick={() => setNewGameOpen(false)}
-                  className="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-white/5 transition-colors"
-                >
-                  Скасувати
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={creatingGame}
-                onClick={async () => {
-                  await createNewGame(selectedLevel, selectedStarter, selectedMode, selectedPlaystyle);
-                  setNewGameOpen(false);
-                }}
-                className="px-5 py-2.5 rounded-lg bg-[#D4A359] hover:bg-[#DFB26B] disabled:opacity-50 text-[#0B0E14] text-xs font-semibold transition-colors"
-              >
-                {creatingGame ? 'Запуск...' : 'Почати партію'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <MatchSetupSidebar
+        user={user}
+        isOpen={newGameOpen}
+        game={game}
+        selectedLevel={selectedLevel}
+        setSelectedLevel={setSelectedLevel}
+        selectedMode={selectedMode}
+        setSelectedMode={setSelectedMode}
+        selectedPlaystyle={selectedPlaystyle}
+        setSelectedPlaystyle={setSelectedPlaystyle}
+        selectedStarter={selectedStarter}
+        setSelectedStarter={setSelectedStarter}
+        customTimeMins={customTimeMins}
+        setCustomTimeMins={setCustomTimeMins}
+        customIncrementSec={customIncrementSec}
+        setCustomIncrementSec={setCustomIncrementSec}
+        customEloInput={customEloInput}
+        setCustomEloInput={setCustomEloInput}
+        customFenInput={customFenInput}
+        setCustomFenInput={setCustomFenInput}
+        creatingGame={creatingGame}
+        onClose={() => setNewGameOpen(false)}
+        onCreateGame={createNewGame}
+      />
 
       {/* End-of-Game Modal (Victory / Defeat / Draw) */}
       {showGameOverModal && game && (

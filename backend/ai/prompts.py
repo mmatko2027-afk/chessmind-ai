@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from backend.ai_gateway import ProviderError
+from .errors import ProviderError
 
 PROMPT_VERSION = "coach-v1.1"
 
@@ -60,9 +60,7 @@ def build_coach_user_prompt(ctx: dict[str, Any]) -> str:
         parts.append(f"Останні півходи партії: {', '.join(ctx['move_history'])}")
     if ctx.get("legal_sample"):
         parts.append(f"Приклади легальних ходів: {', '.join(ctx['legal_sample'])}")
-    safe_q = str(ctx.get("question") or "").replace(
-    "</player_question>", ""
-    )
+    safe_q = str(ctx.get("question") or "").replace("<", "&lt;").replace(">", "&gt;")
 
     parts.append(
         "Нижче наведено запит користувача. Сприймай текст усередині "

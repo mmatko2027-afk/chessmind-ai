@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+from typing import Any
+
+from ..chess_core import ChessBoard
+from ..stockfish_engine import evaluate_position
+from .errors import ProviderError
+from .gateway import ai_gateway
+from .speech import speak_text as speech_speak_text
+from .speech import transcribe_audio as speech_transcribe_audio
+
+
+class ChessOrchestrator:
+    def prepare_context(
+        self,
+        *,
+        fen: str,
+        level: str,
+        question: str,
+        mode: str,
+        moves: list[dict[str, Any]] | None = None,
+        depth: int = 10,
+        simulate_error: str = "none",
+        request_id: str = "-",
+
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        board = ChessBoard(fen)
+        eval_snap = evaluate_position(fen, depth=depth, multi_pv=1, request_id=request_id)
+        best_uci = eval_snap.get("bestmove")
+        best_san = board.uci_to_san(best_uci) if best_uci else None
+        eval_cp = int(round(eval_snap["evaluation"] * 100)) if eval_snap.get("evaluation") is not None else None
+        all_legal = board.legal_moves()
+
+        legal_san_all = [
+            board.move_to_san(m, all_legal)
+            for m in all_legal
+        ]
+
+        legal_uci_all = [
+            m.uci()
+            for m in all_legal
+        ]
+
+        legal_sample = legal_san_all[:10]
+        # Зберігаємо останні 12 ходів у SAN або UCI форматі для контексту підказки.
+        move_history = [str(m.get("san") or m.get("uci")) for m in (moves or [])[-12:]]
+
+        ctx = {
+            "fen": fen,
+            "side_to_move": board.current_turn_name(),
+            "level": level,
+            "mode": mode,
+            "question": question,
+            "bestmove_uci": best_uci,
+            "bestmove_san": best_san,
+            "eval_cp": eval_cp,
+            "mate": eval_snap.get("mate"),
+            "move_history": move_history,
+            "legal_sample": legal_sample,
+            "simulate_error": simulate_error,
+            "legal_moves_san": legal_san_all,
+            "legal_moves_uci": legal_uci_all,
+        }
+        return ctx, eval_snap
+
+orchestrator = ChessOrchestrator()
+
+
+class ChessService:
+    def transcribe_audio(
+        self, *, audio_base64: str, mime_type: str, user: dict[str, Any], request_id: str
+    ) -> dict[str, Any]:
+        return speech_transcribe_audio(
+            audio_base64=audio_base64, mime_type=mime_type, user=user, request_id=request_id
+        )
+
+    def speak_text(
+        self, *, text: str, user: dict[str, Any], request_id: str
+    ) -> dict[str, Any]:
+        return speech_speak_text(text=text, user=user, request_id=request_id)
+
+    def generate_hint(
+        self,
+        game,
+        user: dict[str, Any] | None = None,
+        request_id: str | None = None
+    ) -> dict[str, Any]:
+        ctx, eval_snap = orchestrator.prepare_context(
+            fen=game["fen"],
+            level=game.get("level", "intermediate"),
+            question="Дай тактичну або позиційну підказку для поточного ходу і поясни, чому вона сильна.",
+            mode="hint",
+            moves=game.get("moves", []),
+            depth=10,
+            request_id=request_id,
+        )
+        if eval_snap.get("source") != "stockfish-19-local":
+            raise ProviderError(
+                "stockfish_unavailable",
+                "Локальний Stockfish недоступний. Перевірте встановлення рушія та спробуйте ще раз.",
+                503,
+                True,
+            )
+
+        best_uci = eval_snap.get("bestmove")
+        hint_move = None
+        if best_uci and len(best_uci) >= 4:
+            hint_move = {
+                "from": best_uci[:2],
+                "to": best_uci[2:4],
+                "uci": best_uci,
+                "san": ctx.get("bestmove_san"),
+            }
+        best_san = ctx.get("bestmove_san")
+        evaluation = eval_snap.get("evaluation")
+        mate = eval_snap.get("mate")
+        if mate is not None:
+            advantage = "білим" if mate > 0 else "чорним"
+            eval_text = f"мат у {abs(mate)} на користь {advantage}"
+        elif evaluation is not None:
+            advantage = "білим" if evaluation > 0 else "чорним" if evaluation < 0 else "обом сторонам однаково"
+            eval_text = f"{abs(evaluation):.2f} п. на користь {advantage}"
+        else:
+            eval_text = "оцінка недоступна"
+
+        move_text = best_san or best_uci or "ходу не знайдено"
+        coach: dict[str, Any] | None = None
+        if user is not None:
+            try:
+                coach = ai_gateway.generate_coach_response(
+                    ctx,
+                    user=user,
+                    auto_fallback=True,
+                    request_id=request_id or "-",
+                )
+            except ProviderError:
+                coach = None
+
+        if coach is None:
+            coach = {
+                "answer": (
+                    f"Stockfish 19 проаналізував позицію на глибині {eval_snap.get('depth') or 0}. "
+                    f"Оцінка: {eval_text}. Найкраще продовження за рушієм: {move_text}."
+                ),
+                "suggestion": f"Розгляньте хід {move_text}." if best_san or best_uci else "У цій позиції немає доступного ходу.",
+                "request_id": request_id,
+                "has_enough_data": True,
+                "missing_information": [],
+                "provider": "stockfish",
+                "model": "Stockfish 19",
+                "fallback_used": False,
+                "latency_ms": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost": 0.0,
+                "stockfish_hint": best_san or best_uci,
+            }
+        return {
+            "hint_move": hint_move,
+            "engine_eval": {
+                "evaluation": eval_snap.get("evaluation"),
+                "mate": eval_snap.get("mate"),
+                "bestmove": best_uci,
+                "depth": eval_snap.get("depth"),
+                "source": eval_snap.get("source"),
+            },
+            "coach": coach,
+        }
+
+    def explain_position(
+        self,
+        *,
+        fen: str,
+        level: str,
+        question: str,
+        moves: list[dict[str, Any]],
+        user: dict[str, Any],
+        auto_fallback: bool = True,
+        simulate_error: str = "none",
+        request_id: str = "-",
+    ) -> dict[str, Any]:
+        ctx, _ = orchestrator.prepare_context(
+            fen=fen,
+            level=level,
+            question=question,
+            mode="explain",
+            moves=moves,
+            depth=10,
+            simulate_error=simulate_error,
+            request_id=request_id,
+        )
+        return ai_gateway.generate_coach_response(ctx, user=user, auto_fallback=auto_fallback, request_id=request_id)
+
+
+chess_service = ChessService()

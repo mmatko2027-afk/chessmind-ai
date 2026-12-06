@@ -26,7 +26,7 @@ SECONDARY_TEXT_MODEL = os.environ.get("GEMINI_SECONDARY_MODEL", "").strip()
 GEMINI_VOICE_MODEL = (
     os.environ.get("GEMINI_LIVE_MODEL", "")
     or os.environ.get("GEMINI_VOICE_MODEL", "")
-).strip() or "gemini-3.8-live"
+).strip() or "gemini-4-live"
 GEMINI_STT_MODEL = (
     os.environ.get("GEMINI_STT_MODEL", "gemini-3.5-transcribe").strip()
     or "gemini-3.5-transcribe"
@@ -82,10 +82,10 @@ def get_google_oauth_config() -> dict[str, str]:
 
 
 MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
-    "gemini-4-hydrogen": {"input": 0.15, "output": 0.60},
-    "gemini-3.1-flash-lite": {"input": 0.075, "output": 0.30},
-    "gemini-4-neon": {"input": 1.25, "output": 5.00},
-    "gemini-3.8-live": {"input": 0.50, "output": 2.00},
+    "gemini-4-hydrogen": {"input": 1.50, "output": 7.50},
+    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
+    "gemini-4-neon": {"input": 3.00, "output": 15.00},
+    "gemini-4-live": {"input": 0.50, "output": 2.00},
     "gemini-3.5-transcribe": {"input": 0.10, "output": 0.40},
     "gemini-3.8-flash-lite-tts": {"input": 0.10, "output": 0.40},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},

@@ -1,10 +1,1 @@
-fastapi
-uvicorn[standard]
-pydantic
-pydantic-settings
-python-dotenv
-python-chess
-pytest
-httpx
-openai>=1.40
-google-genai>=1.0.0
+# Backend uses Python 3.11+ standard library only (no external pip packages required).

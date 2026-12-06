@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+from typing import Any
+
+from ..ai_gateway import ProviderError, chess_service
+from ..database import db
+
+
+def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]], user: dict[str, Any] | None, req_id: str) -> bool:
+    if path == "/api/coach/hint" and method == "POST":
+        body = handler._read_json()
+        gid = str(body.get("game_id") or "").strip()
+        g = db.get_game(gid)
+        if not g:
+            handler._send_error(404, "game_not_found", "Активну партію не знайдено.", req_id)
+            return True
+        if user["role"] != "admin" and g["owner_id"] != user["user_id"]:
+            handler._send_error(403, "forbidden", "Доступ до чужої партії заборонено.", req_id)
+            return True
+        try:
+            hint_res = chess_service.generate_hint(
+                g,
+                user=user,
+                request_id=req_id
+            )
+            handler._send_json(200, hint_res, request_id=req_id)
+        except ProviderError as pe:
+            handler._send_error(pe.status_code, pe.kind, pe.message, req_id, retryable=pe.retryable)
+        return True
+    if path == "/api/coach/explain" and method == "POST":
+        body = handler._read_json()
+        gid = str(body.get("game_id") or "").strip()
+        question = str(body.get("question") or "").strip()
+        if not question:
+            handler._send_error(422, "validation_error", "Введіть запитання для тренера.", req_id)
+            return True
+        auto_fb = bool(body.get("auto_fallback", True))
+        sim_err = str(body.get("simulate_error") or "none")
+        g = db.get_game(gid) if gid else None
+        if g and user["role"] != "admin" and g["owner_id"] != user["user_id"]:
+            handler._send_error(403, "forbidden", "Доступ до чужої партії заборонено.", req_id)
+            return True
+        fen = g["fen"] if g else str(body.get("position") or "")
+        if not fen or fen == "current":
+            fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        level = g["level"] if g else str(user.get("recommended_level") or "intermediate")
+        moves = g.get("moves", []) if g else []
+        try:
+            res = chess_service.explain_position(
+                fen=fen,
+                level=level,
+                question=question,
+                moves=moves,
+                user=user,
+                auto_fallback=auto_fb,
+                simulate_error=sim_err,
+                request_id=req_id,
+            )
+            handler._send_json(200, res, request_id=req_id)
+        except ProviderError as pe:
+            handler._send_error(pe.status_code, pe.kind, pe.message, req_id, retryable=pe.retryable)
+        return True
+    if path == "/api/coach/transcribe" and method == "POST":
+        body = handler._read_json()
+        audio_b64 = str(body.get("audio_base64") or "").strip()
+        mime = str(body.get("mime_type") or "audio/webm")
+        if not audio_b64:
+            handler._send_error(422, "validation_error", "Потрібно передати audio_base64.", req_id)
+            return True
+        try:
+            res = chess_service.transcribe_audio(
+                audio_base64=audio_b64, mime_type=mime, user=user, request_id=req_id
+            )
+            handler._send_json(200, res, request_id=req_id)
+        except ProviderError as pe:
+            handler._send_error(pe.status_code, pe.kind, pe.message, req_id, retryable=pe.retryable)
+        return True
+    if path == "/api/coach/speak" and method == "POST":
+        body = handler._read_json()
+        text = str(body.get("text") or "").strip()
+        if not text:
+            handler._send_error(422, "validation_error", "Потрібно передати text.", req_id)
+            return True
+        res = chess_service.speak_text(text=text, user=user, request_id=req_id)
+        handler._send_json(200, res, request_id=req_id)
+        return True
+    return False

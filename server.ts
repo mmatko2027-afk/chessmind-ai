@@ -19,7 +19,7 @@ const PYTHON_HOST = '127.0.0.1';
 const GEMINI_VOICE_MODEL =
   process.env.GEMINI_LIVE_MODEL?.trim() ||
   process.env.GEMINI_VOICE_MODEL?.trim() ||
-  'gemini-3.8-live';
+  'gemini-4-live';
 
 let pythonProc: ChildProcess | null = null;
 let shuttingDown = false;

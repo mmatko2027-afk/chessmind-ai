@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from ..auth import (build_google_oauth_start, clear_session_cookies, exchange_google_oauth_callback, hash_password, hash_token, issue_session, parse_cookies, verify_admin_secret_or_claim, verify_password)
+from ..config import PRIMARY_ADMIN_EMAIL, REFRESH_COOKIE_NAME
+from ..database import db
+from ..telemetry import emit_telemetry
+
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+def handle_auth_routes(handler, method: str, path: str, qs: dict[str, list[str]], user: dict[str, Any] | None, req_id: str) -> bool:
+    headers = handler._headers_dict()
+
+    if path == "/api/auth/me" and method == "GET":
+        handler._send_json(200, {"authenticated": bool(user), "user": user}, request_id=req_id)
+        return True
+    if path == "/api/auth/register" and method == "POST":
+        body = handler._read_json()
+        username = str(body.get("username") or "").strip()
+        email = str(body.get("email") or "").strip().lower()
+        password = str(body.get("password") or "")
+        if len(username) < 2:
+            handler._send_error(422, "validation_error", "Імʼя має містити щонайменше 2 символи.", req_id)
+            return True
+        if not EMAIL_RE.match(email):
+            handler._send_error(422, "validation_error", "Некоректна електронна адреса.", req_id)
+            return True
+        if len(password) < 8:
+            handler._send_error(422, "validation_error", "Пароль має містити щонайменше 8 символів.", req_id)
+            return True
+        if email == PRIMARY_ADMIN_EMAIL:
+            handler._send_error(403, "forbidden", "Цей email зарезервований для адміністратора.", req_id)
+            return True
+        if db.find_user_by_email(email):
+            handler._send_error(409, "email_exists", "Користувач із таким email вже існує.", req_id)
+            return True
+        created = db.upsert_user(
+            username=username,
+            email=email,
+            role="player",
+            auth_provider="local",
+            email_verified=False,
+            password_hash=hash_password(password),
+        )
+        tok, cookies = issue_session(created, is_https=handler._is_https())
+        emit_telemetry("INFO", f"Registered player {email}", req_id, component="auth")
+        handler._send_json(
+            201,
+            {"user": db.to_public_user(created), "access_token": tok},
+            request_id=req_id,
+            cookies=cookies,
+        )
+        return True
+    if path == "/api/auth/login" and method == "POST":
+        body = handler._read_json()
+        email = str(body.get("email") or "").strip().lower()
+        password = str(body.get("password") or "")
+        found = db.find_user_by_email(email)
+        if not found or not verify_password(password, found.get("password_hash")):
+            handler._send_error(401, "invalid_credentials", "Невірний email або пароль.", req_id)
+            return True
+        updated = db.upsert_user(
+            username=found["username"],
+            email=found["email"],
+            role=found["role"],
+            auth_provider=found["auth_provider"],
+            email_verified=found["email_verified"],
+        )
+        tok, cookies = issue_session(updated, is_https=handler._is_https())
+        emit_telemetry("INFO", f"Login {email}", req_id, component="auth")
+        handler._send_json(
+            200,
+            {"user": db.to_public_user(updated), "access_token": tok},
+            request_id=req_id,
+            cookies=cookies,
+        )
+        return True
+    if path == "/api/auth/admin/login" and method == "POST":
+        body = handler._read_json()
+        username = str(body.get("username") or "").strip()
+        email = str(body.get("email") or "").strip().lower()
+        secret = str(body.get("secret") or "")
+        if len(username) < 2 or not EMAIL_RE.match(email) or len(secret) < 32:
+            handler._send_error(422, "validation_error", "Вкажіть імʼя, email та секрет (>= 32 символи).", req_id)
+            return True
+        ok, err_msg = verify_admin_secret_or_claim(secret)
+        if not ok:
+            handler._send_error(401, "invalid_admin_secret", err_msg or "Доступ заборонено.", req_id)
+            return True
+        admin_user = db.upsert_user(
+            username=username,
+            email=email,
+            role="admin",
+            auth_provider="local",
+            email_verified=True,
+        )
+        tok, cookies = issue_session(admin_user, is_https=handler._is_https())
+        db.add_audit_log(
+            actor_id=admin_user["user_id"],
+            actor_email=admin_user["email"],
+            actor_name=admin_user["username"],
+            action="ADMIN_LOGIN",
+            details="Admin authenticated",
+            request_id=req_id,
+        )
+        handler._send_json(
+            200,
+            {"user": db.to_public_user(admin_user), "access_token": tok},
+            request_id=req_id,
+            cookies=cookies,
+        )
+        return True
+    if path == "/api/auth/refresh" and method == "POST":
+        cookies = parse_cookies(headers.get("cookie"))
+        raw_ref = cookies.get(REFRESH_COOKIE_NAME, "")
+        if not raw_ref:
+            handler._send_error(401, "missing_refresh", "Refresh token відсутній.", req_id)
+            return True
+        tok_hash = hash_token(raw_ref)
+        rec = db.get_refresh_token(tok_hash)
+        if not rec or rec["revoked"]:
+            handler._send_error(401, "invalid_refresh", "Refresh token недійсний або відкликаний.", req_id)
+            return True
+        db.revoke_refresh_token(tok_hash)
+        u = db.find_user_by_id(rec["user_id"])
+        if not u:
+            handler._send_error(401, "user_not_found", "Користувача не знайдено.", req_id)
+            return True
+        tok, new_cookies = issue_session(u, is_https=handler._is_https())
+        handler._send_json(
+            200,
+            {"access_token": tok, "user": db.to_public_user(u)},
+            request_id=req_id,
+            cookies=new_cookies,
+        )
+        return True
+    if path == "/api/auth/logout" and method == "POST":
+        cookies = parse_cookies(headers.get("cookie"))
+        raw_ref = cookies.get(REFRESH_COOKIE_NAME, "")
+        if raw_ref:
+            db.revoke_refresh_token(hash_token(raw_ref))
+        handler._send_json(
+            200,
+            {"logged_out": True},
+            request_id=req_id,
+            cookies=clear_session_cookies(handler._is_https()),
+        )
+        return True
+    if path == "/api/auth/google/start" and method == "GET":
+        url, state_cookie, err_msg = build_google_oauth_start(headers, handler._is_https())
+        if err_msg or not url:
+            handler._send_error(503, "oauth_not_configured", err_msg or "OAuth не налаштовано.", req_id)
+            return True
+        handler.send_response(302)
+        handler.send_header("Location", url)
+        if state_cookie:
+            handler.send_header("Set-Cookie", state_cookie)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return True
+    if path == "/api/auth/google/callback" and method == "GET":
+        code = (qs.get("code") or [""])[0]
+        state = (qs.get("state") or [""])[0]
+        html_doc, cookies = exchange_google_oauth_callback(
+            code=code,
+            state=state,
+            headers=headers,
+            is_https=handler._is_https(),
+            request_id=req_id,
+        )
+        handler._send_html(200, html_doc, request_id=req_id, cookies=cookies)
+        return True
+    return False
