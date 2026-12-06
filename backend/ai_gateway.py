@@ -384,8 +384,8 @@ class AIGateway:
         auto_fallback: bool = True,
         request_id: str = "-",
     ) -> dict[str, Any]:
+        quotas = db.get_quotas()
         q_status = db.get_quota_status()
-        routing = db.get_routing_config()
 
         daily_exhausted = (
             q_status["daily_requests_remaining"] <= 0
@@ -397,7 +397,6 @@ class AIGateway:
             or q_status["monthly_budget_remaining"] <= 0
         )
 
-        # If the budget is exhausted, use only the local mock provider.
         if daily_exhausted or monthly_exhausted:
             msg = (
                 "Досягнуто денний ліміт AI-запитів або бюджету."
@@ -405,11 +404,15 @@ class AIGateway:
                 else "Досягнуто місячний ліміт AI-запитів або бюджету."
             )
 
-            if not auto_fallback or not routing.get("allow_local_fallback", True):
+            if not auto_fallback:
+                raise ProviderError("budget_exceeded", msg, 429, False)
+
+            routing = db.get_routing_config()
+
+            if not routing.get("allow_local_fallback", True):
                 raise ProviderError("budget_exceeded", msg, 429, False)
 
             chain = [("mock", "chessmind-mock")]
-            skip_primary = True
             switched_from = routing["primary_model"]
             fallback_reason = msg
 
