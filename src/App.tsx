@@ -69,6 +69,7 @@ export default function App() {
   } | null>(null);
 
   const initDoneRef = useRef(false);
+  const timeoutRequestedRef = useRef<string | null>(null);
 
   const showNotice = useCallback((kind: 'error' | 'info', text: string) => {
     setBannerNotice({ kind, text });
@@ -176,7 +177,43 @@ export default function App() {
     }, 1000);
     return () => clearInterval(interval);
   }, [game?.game_id, game?.status, Boolean(game?.clocks)]);
+  
 
+  // Confirm timeout on the server when the active player's clock reaches zero
+  useEffect(() => {
+    if (!game || game.status !== 'active' || !game.clocks) return;
+
+    const turnKey = game.current_turn === 'white' ? 'white_ms' : 'black_ms';
+
+    if (game.clocks[turnKey] > 0) return;
+    if (timeoutRequestedRef.current === game.game_id) return;
+
+    timeoutRequestedRef.current = game.game_id;
+
+    const confirmTimeout = async () => {
+      try {
+        const res = await apiFetch(
+          `/api/games/${game.game_id}/timeout`,
+          { method: 'POST' },
+        );
+
+        if (!res.ok) {
+          throw new Error('Failed to confirm game timeout.');
+        }
+
+        const updatedGame = (await res.json()) as GameStateResponse;
+
+        setGame(updatedGame);
+        fetchHistory();
+        refreshProgression();
+      } catch (error) {
+        console.error('Failed to confirm game timeout:', error);
+        showNotice('error', 'Не вдалося підтвердити завершення часу на сервері.');
+      }
+    };
+
+    confirmTimeout();
+  }, [game, fetchHistory, refreshProgression, showNotice]);
   // Bootstrap session check
   useEffect(() => {
     if (initDoneRef.current) return;

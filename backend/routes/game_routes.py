@@ -3,10 +3,18 @@ from __future__ import annotations
 import re
 import urllib.parse
 from typing import Any
+from xml.sax import handler
 
 from ..analysis_service import game_analysis_service
 from ..database import db
-from ..game_service import apply_player_move, create_game, resign_game, serialize_game
+from ..game_service import (
+    _finalize_game,
+    _sync_clocks_elapsed,
+    apply_player_move,
+    create_game,
+    resign_game,
+    serialize_game,
+)
 from ..pdf_service import generate_game_pdf
 
 
@@ -45,16 +53,45 @@ def handle_game_routes(handler, method: str, path: str, qs: dict[str, list[str]]
         except ValueError as ve:
             handler._send_error(422, "invalid_fen", f"Некоректний FEN: {ve}", req_id)
         return True
+
+    m_timeout = re.fullmatch(r"/api/games/([^/]+)/timeout", path)
+    if m_timeout and method == "POST":
+        gid = urllib.parse.unquote(m_timeout.group(1))
+        g = db.get_game(gid)
+
+        if not g:
+            handler._send_error(404, "game_not_found", "Партію не знайдено.", req_id)
+            return True
+
+        if user["role"] != "admin" and g["owner_id"] != user["user_id"]:
+            handler._send_error(403, "forbidden", "Немає доступу до чужої партії.", req_id)
+            return True
+
+        if _sync_clocks_elapsed(g):
+            _finalize_game(g, user["user_id"], req_id)
+        elif g.get("clocks") and g.get("status") == "active":
+            db.save_game(g)
+
+        handler._send_json(200, serialize_game(g), request_id=req_id)
+        return True
     m_game = re.fullmatch(r"/api/games/([^/]+)", path)
     if m_game and method == "GET":
         gid = urllib.parse.unquote(m_game.group(1))
         g = db.get_game(gid)
+
         if not g:
             handler._send_error(404, "game_not_found", "Партію не знайдено.", req_id)
             return True
+
         if user["role"] != "admin" and g["owner_id"] != user["user_id"]:
             handler._send_error(403, "forbidden", "Немає доступу до чужої партії.", req_id)
             return True
+
+        if _sync_clocks_elapsed(g):
+            _finalize_game(g, g["owner_id"], req_id)
+        elif g.get("clocks") and g.get("status") == "active":
+            db.save_game(g)
+
         handler._send_json(200, serialize_game(g), request_id=req_id)
         return True
     m_moves = re.fullmatch(r"/api/games/([^/]+)/moves", path)

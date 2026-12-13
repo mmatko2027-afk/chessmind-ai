@@ -4,7 +4,7 @@ from __future__ import annotations
 import random
 import uuid
 from typing import Any
-
+from datetime import datetime, timezone
 from .analysis_service import game_analysis_service
 from .chess_core import ChessBoard, START_FEN
 from .database import compute_xp_level, db, default_daily_challenge
@@ -64,6 +64,29 @@ def _resolve_playstyle(raw: str) -> str:
         return random.choice(PLAYSTYLES)
     return raw if raw in PLAYSTYLES else "balanced"
 
+
+def _sync_clocks_elapsed(game: dict[str, Any]) -> bool:
+    """Віднімає витрачений час активного гравця. Повертає True, якщо час вичерпано."""
+    clocks = game.get("clocks")
+    if game.get("status") != "active" or not clocks:
+        return False
+    last_tick = clocks.get("last_tick_at")
+    now = datetime.now(timezone.utc)
+    if not last_tick:
+        clocks["last_tick_at"] = now.isoformat().replace("+00:00", "Z")
+        return False
+    prev = datetime.fromisoformat(str(last_tick).replace("Z", "+00:00"))
+    elapsed_ms = max(0, int((now - prev).total_seconds() * 1000))
+    turn = game.get("current_turn") or ChessBoard(game["fen"]).current_turn_name()
+    key = "white_ms" if turn == "white" else "black_ms"
+    remaining = max(0, int(clocks.get(key, 0)) - elapsed_ms)
+    clocks[key] = remaining
+    clocks["last_tick_at"] = now.isoformat().replace("+00:00", "Z")
+    if remaining <= 0:
+        game["status"] = "timeout"
+        game["winner"] = "black" if turn == "white" else "white"
+        return True
+    return False
 
 def serialize_game(g: dict[str, Any]) -> dict[str, Any]:
     board = ChessBoard(g["fen"])
@@ -257,15 +280,23 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
     clocks = None
     if game_mode == "blitz":
         time_control = {"initial_sec": 300, "increment_sec": 3, "label": "5+3 Бліц"}
-        clocks = {"white_ms": 300000, "black_ms": 300000}
+        clocks = {
+            "white_ms": 300000,
+            "black_ms": 300000,
+            "last_tick_at": utc_now_iso()
+        }
     elif game_mode == "rapid":
         time_control = {"initial_sec": 600, "increment_sec": 5, "label": "10+5 Рапід"}
-        clocks = {"white_ms": 600000, "black_ms": 600000}
+        clocks = {
+            "white_ms": 600000,
+            "black_ms": 600000,
+            "last_tick_at": utc_now_iso()
+        }
     elif game_mode == "custom" and (body.get("time_minutes") or body.get("increment_sec")):
         mins = max(1, min(60, int(body.get("time_minutes") or 5)))
         inc = max(0, min(60, int(body.get("increment_sec") or 0)))
         time_control = {"initial_sec": mins * 60, "increment_sec": inc, "label": f"{mins}+{inc} Власний"}
-        clocks = {"white_ms": mins * 60000, "black_ms": mins * 60000}
+        clocks = {"white_ms": mins * 60000, "black_ms": mins * 60000, "last_tick_at": utc_now_iso()}
 
     fresh_user = db.find_user_by_id(user["user_id"])
     adaptive_elo = int(fresh_user["adaptive_elo"]) if fresh_user else int(user.get("adaptive_elo", 1200))
@@ -308,6 +339,7 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
         "blunders_count": 0,
         "created_at": utc_now_iso(),
         "finished_at": None,
+        "last_updated_at": utc_now_iso(),
     }
 
     # If AI moves first (player chose Black), compute AI opening move immediately
@@ -348,6 +380,8 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
                 "depth": snap.get("depth"),
                 "source": snap.get("source"),
             }
+    if game.get("clocks"):
+        game["clocks"]["last_tick_at"] = utc_now_iso()
 
     db.save_game(game)
     emit_telemetry("INFO", f"Created game {game['game_id']} ({level}/{game_mode})", request_id, component="service")
@@ -357,6 +391,11 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
 def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request_id: str) -> dict[str, Any]:
     if game.get("status") != "active":
         raise ValueError("Партія вже завершена.")
+
+    if _sync_clocks_elapsed(game):
+        _finalize_game(game, user_id, request_id)
+        return serialize_game(game)
+
     board = ChessBoard(game["fen"])
     player_color = game["player_color"]
     if board.current_turn_name() != player_color:
@@ -413,11 +452,12 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
         cur_elo = int(game.get("adaptive_elo", 1200))
         game["adaptive_elo"] = max(1100, min(1850, cur_elo + deltas.get(feedback["quality"], 0)))
 
-    # Increment player clock
+# Increment player clock
     if game.get("clocks") and game.get("time_control"):
         inc_ms = int(game["time_control"].get("increment_sec", 0)) * 1000
         key = "white_ms" if player_color == "white" else "black_ms"
         game["clocks"][key] = int(game["clocks"].get(key, 0)) + inc_ms
+        game["clocks"]["last_tick_at"] = utc_now_iso()
 
     snap = feedback.get("eval_snapshot") or {}
     game["engine_eval"] = {
@@ -463,6 +503,8 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
         game["engine_label"] = computer_engine
         if reply.get("uci"):
             ai_mv, ai_san = board.push_uci(reply["uci"])
+            if game.get("clocks"):
+                game["clocks"]["last_tick_at"] = utc_now_iso()
             computer_move = ai_mv.uci
             ai_color = "black" if player_color == "white" else "white"
             if ai_mv.captured:
