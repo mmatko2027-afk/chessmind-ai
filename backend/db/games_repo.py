@@ -9,6 +9,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from backend.chess_core import START_FEN
+
 from ..config import DB_PATH, DEFAULT_QUOTAS, DEFAULT_ROUTING_CONFIG, FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL, SECONDARY_TEXT_MODEL
 from ..telemetry import emit_telemetry, get_runtime_metrics, utc_month_key, utc_now_iso, utc_today_key
 
@@ -34,6 +36,7 @@ class GamesRepoMixin:
                 "status": row["status"],
                 "winner": row["winner"],
                 "fen": row["fen"],
+                "initial_fen": row["initial_fen"] if "initial_fen" in row.keys() and row["initial_fen"] else START_FEN,
                 "moves": json.loads(row["moves_json"] or "[]"),
                 "captured": json.loads(row["captured_json"] or '{"white":[],"black":[]}'),
                 "last_move": json.loads(row["last_move_json"]) if row["last_move_json"] else None,
@@ -62,7 +65,7 @@ class GamesRepoMixin:
                     INSERT INTO games (
                         game_id, owner_id, username, level, game_mode, playstyle, resolved_playstyle,
                         opponent, engine_label, adaptive_elo, custom_elo, player_color, starter_mode,
-                        starter_note, current_turn, status, winner, fen, moves_json, captured_json,
+                        starter_note, current_turn, status, winner, fen, initial_fen, moves_json, captured_json,
                         last_move_json, engine_eval_json, last_player_feedback_json, time_control_json,
                         clocks_json, survival_lives, puzzle_meta_json, challenge_title,
                         mistakes_count, blunders_count, accuracy_pct, adaptive_elo_after, xp_awarded,
@@ -74,6 +77,7 @@ class GamesRepoMixin:
                         status = excluded.status,
                         winner = excluded.winner,
                         fen = excluded.fen,
+                        initial_fen = excluded.initial_fen,
                         moves_json = excluded.moves_json,
                         captured_json = excluded.captured_json,
                         last_move_json = excluded.last_move_json,
@@ -109,6 +113,7 @@ class GamesRepoMixin:
                         game.get("status", "active"),
                         game.get("winner"),
                         game["fen"],
+                        game.get("initial_fen", START_FEN),
                         json.dumps(game.get("moves", []), ensure_ascii=False),
                         json.dumps(game.get("captured", {"white": [], "black": []}), ensure_ascii=False),
                         json.dumps(game.get("last_move"), ensure_ascii=False) if game.get("last_move") else None,
@@ -184,6 +189,7 @@ class GamesRepoMixin:
                 "created_at": g["created_at"],
                 "finished_at": g.get("finished_at"),
                 "fen": g["fen"],
+                "initial_fen": g.get("initial_fen", START_FEN),
                 "moves": moves,
                 "analysis_status": analysis_job["status"] if analysis_job else "none",
             }

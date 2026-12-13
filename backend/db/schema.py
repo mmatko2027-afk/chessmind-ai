@@ -80,6 +80,7 @@ class DatabaseBase:
                         status TEXT NOT NULL DEFAULT 'active',
                         winner TEXT,
                         fen TEXT NOT NULL,
+                        initial_fen TEXT,
                         moves_json TEXT NOT NULL DEFAULT '[]',
                         captured_json TEXT NOT NULL DEFAULT '{"white":[],"black":[]}',
                         last_move_json TEXT,
@@ -165,6 +166,10 @@ class DatabaseBase:
                     );
                     """
                 )
+                try:
+                    cur.execute("ALTER TABLE games ADD COLUMN initial_fen TEXT")
+                except sqlite3.OperationalError:
+                    pass
                 cur.execute("SELECT id FROM ai_config WHERE id = 1")
                 if cur.fetchone() is None:
                     cur.execute(

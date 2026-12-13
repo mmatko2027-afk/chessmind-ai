@@ -165,6 +165,7 @@ export interface GameStateResponse {
   starter_note: string;
   current_turn: TurnColor;
   fen: string;
+  initial_fen?: string;
   is_check: boolean;
   is_checkmate: boolean;
   is_draw: boolean;
@@ -211,6 +212,7 @@ export interface GameHistoryItem {
   created_at: string;
   finished_at?: string;
   fen: string;
+  initial_fen?: string;
   moves: MoveRecord[];
 }
 

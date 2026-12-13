@@ -78,7 +78,7 @@ export function HistoryPanel({
     setSelectedId(item.game_id);
     const lastIdx = item.moves.length;
     setPlyIndex(lastIdx);
-    onPreviewFen(lastIdx > 0 ? item.moves[lastIdx - 1].fen : START_FEN);
+    onPreviewFen(lastIdx > 0 ? item.moves[lastIdx - 1].fen : item.initial_fen || START_FEN);
   };
 
   const closeReview = () => {
@@ -91,7 +91,7 @@ export function HistoryPanel({
     if (!selectedGame) return;
     const clamped = Math.max(0, Math.min(selectedGame.moves.length, nextIdx));
     setPlyIndex(clamped);
-    onPreviewFen(clamped === 0 ? START_FEN : selectedGame.moves[clamped - 1].fen);
+    onPreviewFen(clamped === 0 ? selectedGame.initial_fen || START_FEN : selectedGame.moves[clamped - 1].fen);
   };
 
   const getResultLabel = (item: GameHistoryItem) => {

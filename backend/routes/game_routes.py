@@ -5,6 +5,8 @@ import urllib.parse
 from typing import Any
 from xml.sax import handler
 
+from backend.chess_core import START_FEN
+
 from ..analysis_service import game_analysis_service
 from ..database import db
 from ..game_service import (
@@ -157,6 +159,7 @@ def handle_game_routes(handler, method: str, path: str, qs: dict[str, list[str]]
         job = game_analysis_service.enqueue_analysis(
             game_id=gid,
             owner_id=g["owner_id"],
+            initial_fen=g.get("initial_fen", START_FEN),
             moves=g.get("moves", []),
             player_color=g["player_color"],
             force=force,

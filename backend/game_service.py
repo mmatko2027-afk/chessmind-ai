@@ -106,6 +106,7 @@ def serialize_game(g: dict[str, Any]) -> dict[str, Any]:
         "starter_note": g["starter_note"],
         "current_turn": board.current_turn_name(),
         "fen": g["fen"],
+        "initial_fen": g.get("initial_fen", START_FEN),
         "is_check": board.is_in_check(),
         "is_checkmate": board.is_checkmate(),
         "is_draw": board.is_draw(),
@@ -118,7 +119,11 @@ def serialize_game(g: dict[str, Any]) -> dict[str, Any]:
         "time_control": g.get("time_control"),
         "clocks": g.get("clocks"),
         "survival_lives": g.get("survival_lives"),
-        "puzzle_meta": g.get("puzzle_meta"),
+        "puzzle_meta": (
+            {k: v for k, v in g["puzzle_meta"].items() if k != "solution_uci"}
+            if g.get("puzzle_meta") and g.get("status") == "active" and not g["puzzle_meta"].get("solved")
+            else g.get("puzzle_meta")
+        ),
         "challenge_title": g.get("challenge_title"),
     }
 
@@ -211,6 +216,7 @@ def _finalize_game(game: dict[str, Any], user_id: str, request_id: str) -> tuple
     game_analysis_service.enqueue_analysis(
         game_id=game["game_id"],
         owner_id=game["owner_id"],
+        initial_fen=game.get("initial_fen", START_FEN),
         moves=game.get("moves", []),
         player_color=game["player_color"],
         request_id=request_id,
@@ -325,6 +331,7 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
         "status": "active",
         "winner": None,
         "fen": fen,
+        "initial_fen": fen,
         "moves": [],
         "captured": {"white": [], "black": []},
         "last_move": None,
