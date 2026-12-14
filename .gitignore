@@ -9,5 +9,4 @@ coverage/
 __pycache__/
 *.pyc
 data/
-.git
 

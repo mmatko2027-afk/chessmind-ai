@@ -4,8 +4,6 @@ import re
 import time
 from typing import Any
 
-from fastapi import routing
-
 from ..config import compute_token_cost
 from ..database import db
 from ..telemetry import update_active_models
