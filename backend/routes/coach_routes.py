@@ -39,8 +39,12 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
                     req_id
                 )
                 return True
-        auto_fb = bool(body.get("auto_fallback", True))
+        is_admin = user.get("role") == "admin"
+        auto_fb = bool(body.get("auto_fallback", True)) if is_admin else True
         sim_err = str(body.get("simulate_error") or "none")
+        if sim_err != "none" and not is_admin:
+            handler._send_error(403, "forbidden", "Симуляція збоїв доступна лише адміністратору.", req_id)
+            return True
         g = db.get_game(gid) if gid else None
         
         if g and user["role"] != "admin" and g["owner_id"] != user["user_id"]:

@@ -37,6 +37,7 @@ from .config import (
     PYTHON_BACKEND_PORT,
     REFRESH_COOKIE_NAME,
     compute_token_cost,
+    get_admin_login_secret,
     get_gemini_api_key,
 )
 from .database import db
@@ -206,8 +207,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 self._send_error(403, "csrf_rejected", "Запит відхилено перевіркою CSRF Origin.", req_id)
                 return
 
-            query_token = (qs.get("token") or [None])[0]
-            user = authenticate_request(headers, query_token=query_token)
+            user = authenticate_request(headers)
 
             # ---- Health ----
             if method == "GET" and path == "/health":
@@ -428,6 +428,9 @@ def main() -> None:
         "boot",
         component="startup",
     )
+    if len(get_admin_login_secret()) < 32:
+        emit_telemetry("ERROR", "ADMIN_LOGIN_SECRET must be set (>= 32 chars). Refusing to start.", "boot", component="startup")
+        raise SystemExit(78)
     server = ThreadingHTTPServer((PYTHON_BACKEND_HOST, PYTHON_BACKEND_PORT), ChessMindHandler)
     try:
         server.serve_forever()

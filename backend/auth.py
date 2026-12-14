@@ -158,8 +158,6 @@ def authenticate_request(headers: dict[str, str], query_token: str | None = None
     token = ""
     if auth_header.lower().startswith("bearer "):
         token = auth_header[7:].strip()
-    if not token and query_token:
-        token = query_token.strip()
     if not token:
         cookies = parse_cookies(headers.get("cookie") or headers.get("Cookie"))
         token = cookies.get(ACCESS_COOKIE_NAME, "")
@@ -202,29 +200,11 @@ def verify_csrf_origin(method: str, headers: dict[str, str]) -> bool:
 
 def verify_admin_secret_or_claim(secret: str) -> tuple[bool, str | None]:
     env_secret = get_admin_login_secret()
-    if env_secret:
-        if len(env_secret) < 32:
-            return False, "ADMIN_LOGIN_SECRET на сервері має бути не коротшим за 32 символи."
-        if hmac.compare_digest(secret.encode("utf-8"), env_secret.encode("utf-8")):
-            return True, None
-        return False, "Невірний секрет доступу адміністратора."
-
-    # Env secret not configured: support safe one-time first-run claim persisted as scrypt hash in SQLite
-    claimed_hash = db.get_setting(ADMIN_CLAIM_SETTING_KEY)
-    if claimed_hash:
-        if verify_password(secret, claimed_hash):
-            return True, None
-        return False, "Невірний секрет доступу адміністратора."
-
-    if db.has_any_admin():
-        return False, "ADMIN_LOGIN_SECRET не налаштовано в середовищі сервера."
-
-    # First-run atomic claim
-    if len(secret) < 32:
-        return False, "Секрет доступу має містити щонайменше 32 символи."
-    db.set_setting(ADMIN_CLAIM_SETTING_KEY, hash_password(secret))
-    emit_telemetry("INFO", "First-run admin access secret claimed and hashed in SQLite.", "auth", component="auth")
-    return True, None
+    if len(env_secret) < 32:
+        return False, "ADMIN_LOGIN_SECRET не налаштовано або коротший за 32 символи."
+    if hmac.compare_digest(secret.encode("utf-8"), env_secret.encode("utf-8")):
+        return True, None
+    return False, "Невірний секрет доступу адміністратора."
 
 
 def get_expected_app_origin(headers: dict[str, str], is_https: bool) -> str:
