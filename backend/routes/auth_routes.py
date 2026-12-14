@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import re
+from time import timezone
 from typing import Any
 
 from ..auth import (build_google_oauth_start, clear_session_cookies, exchange_google_oauth_callback, hash_password, hash_token, issue_session, parse_cookies, verify_admin_secret_or_claim, verify_password)
@@ -123,6 +125,16 @@ def handle_auth_routes(handler, method: str, path: str, qs: dict[str, list[str]]
         rec = db.get_refresh_token(tok_hash)
         if not rec or rec["revoked"]:
             handler._send_error(401, "invalid_refresh", "Refresh token недійсний або відкликаний.", req_id)
+            return True
+        exp_dt = datetime.fromisoformat(str(rec["expires_at"]).replace("Z", "+00:00"))
+        if exp_dt <= datetime.now(timezone.utc):
+            db.revoke_refresh_token(tok_hash)
+            handler._send_error(401, "expired_refresh", "Термін дії refresh token вичерпано.", req_id)
+            return True
+        exp_dt = datetime.fromisoformat(str(rec["expires_at"]).replace("Z", "+00:00"))
+        if exp_dt <= datetime.now(timezone.utc):
+            db.revoke_refresh_token(tok_hash)
+            handler._send_error(401, "expired_refresh", "Термін дії refresh token вичерпано.", req_id)
             return True
         db.revoke_refresh_token(tok_hash)
         u = db.find_user_by_id(rec["user_id"])

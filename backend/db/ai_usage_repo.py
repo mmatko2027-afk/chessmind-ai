@@ -35,6 +35,7 @@ class AiUsageRepoMixin:
                 "target_id": target_id,
                 "details": details,
                 "request_id": request_id or "-",
+                
             }
             with self._lock:
                 self._conn.execute(
@@ -52,6 +53,7 @@ class AiUsageRepoMixin:
                         entry["target_id"],
                         entry["details"],
                         entry["request_id"],
+
                     ),
                 )
                 self._conn.commit()
@@ -70,18 +72,6 @@ class AiUsageRepoMixin:
                 cfg = copy.deepcopy(DEFAULT_ROUTING_CONFIG)
                 if row and row["routing_json"]:
                     cfg.update(json.loads(row["routing_json"]))
-                if os.environ.get("GEMINI_PRIMARY_MODEL") or os.environ.get("GEMINI_MODEL"):
-                    cfg["primary_provider"] = "gemini"
-                    cfg["primary_model"] = PRIMARY_TEXT_MODEL
-                if os.environ.get("GEMINI_FALLBACK_MODEL"):
-                    cfg["fallback_provider"] = "gemini"
-                    cfg["fallback_model"] = FALLBACK_TEXT_MODEL
-                if SECONDARY_TEXT_MODEL:
-                    secondary = cfg.get("secondary_fallbacks") or []
-                    env_fallback = {"provider": "gemini", "model": SECONDARY_TEXT_MODEL}
-                    if env_fallback not in secondary:
-                        secondary.insert(0, env_fallback)
-                    cfg["secondary_fallbacks"] = secondary
                 return cfg
 
     def update_routing_config(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -127,6 +117,8 @@ class AiUsageRepoMixin:
                     ("monthly_request_limit", 1),
                     ("monthly_budget_usd", 0.0),
                     ("model_token_limit", 100),
+                    ("per_user_daily_request_limit", 1),
+                    ("per_user_daily_budget_usd", 0.0),
                 ):
                     if key in patch and patch[key] is not None:
                         val = float(patch[key]) if "budget" in key else int(patch[key])
@@ -183,22 +175,41 @@ class AiUsageRepoMixin:
             today = utc_today_key()
             with self._lock:
                 row = self._conn.execute(
-                    "SELECT COALESCE(SUM(total_tokens), 0) AS tok FROM ai_usage_events WHERE usage_date = ? AND model = ?",
+                    "SELECT COALESCE(SUM(total_tokens), 0) AS tok FROM ai_usage_events WHERE usage_date = ? AND model = ? AND success = 1 AND provider != 'mock'",
                     (today, model),
                 ).fetchone()
                 return int(row["tok"]) if row else 0
 
+    def get_user_quota_status(self, user_id: str) -> dict[str, Any]:
+        quotas = self.get_quotas()
+        today = utc_today_key()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost "
+                "FROM ai_usage_events WHERE usage_date = ? AND user_id = ? AND success = 1 AND provider != 'mock'",
+                (today, user_id),
+            ).fetchone()
+        cnt = int(row["cnt"]) if row else 0
+        cost = round(float(row["cost"]), 6) if row else 0.0
+        req_lim = int(quotas.get("per_user_daily_request_limit", 40))
+        bud_lim = float(quotas.get("per_user_daily_budget_usd", 0.50))
+        return {
+            "daily_requests_used": cnt,
+            "daily_requests_remaining": max(0, req_lim - cnt),
+            "daily_cost_used": cost,
+            "daily_budget_remaining": round(max(0.0, bud_lim - cost), 6),
+        }
     def get_quota_status(self) -> dict[str, Any]:
             quotas = self.get_quotas()
             today = utc_today_key()
             month = utc_month_key()
             with self._lock:
                 d_row = self._conn.execute(
-                    "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE usage_date = ?",
+                    "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE usage_date = ? AND success = 1 AND provider != 'mock'",
                     (today,),
                 ).fetchone()
                 m_row = self._conn.execute(
-                    "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE month_key = ?",
+                    "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE month_key = ? AND success = 1 AND provider != 'mock'",
                     (month,),
                 ).fetchone()
             d_cnt = int(d_row["cnt"]) if d_row else 0
@@ -223,7 +234,7 @@ class AiUsageRepoMixin:
             today = utc_today_key()
             with self._lock:
                 rows = self._conn.execute(
-                    "SELECT model, COUNT(*) AS req, COALESCE(SUM(input_tokens),0) AS inp, COALESCE(SUM(output_tokens),0) AS outp, COALESCE(SUM(cost),0.0) AS cost, COALESCE(SUM(latency_ms),0) AS lat FROM ai_usage_events WHERE usage_date = ? GROUP BY model",
+                    "SELECT model, COUNT(*) AS req, COALESCE(SUM(input_tokens),0) AS inp, COALESCE(SUM(output_tokens),0) AS outp, COALESCE(SUM(cost),0.0) AS cost, COALESCE(SUM(latency_ms),0) AS lat FROM ai_usage_events WHERE usage_date = ? AND success = 1 AND provider != 'mock' GROUP BY model",
                     (today,),
                 ).fetchall()
             by_model: dict[str, dict[str, Any]] = {}

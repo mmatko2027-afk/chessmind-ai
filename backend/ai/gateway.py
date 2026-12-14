@@ -102,9 +102,11 @@ class AIGateway:
         self,
         user_id: str,
         allow_fallback: bool = False,
+
     ) -> tuple[bool, str | None]:
         quotas = db.get_quotas()
         q_status = db.get_quota_status()
+        u_status = db.get_user_quota_status(user_id)
 
         daily_exhausted = (
             q_status["daily_requests_remaining"] <= 0
@@ -115,6 +117,8 @@ class AIGateway:
             q_status["monthly_requests_remaining"] <= 0
             or q_status["monthly_budget_remaining"] <= 0
         )
+        if u_status["daily_requests_remaining"] <= 0 or u_status["daily_budget_remaining"] <= 0:
+            return False, "Досягнуто ваш денний персональний ліміт AI-запитів або бюджету."
 
         if daily_exhausted:
             return False, "Досягнуто денний глобальний ліміт AI-запитів або бюджету."
