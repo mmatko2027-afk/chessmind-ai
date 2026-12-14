@@ -235,6 +235,11 @@ def main() -> int:
                     "matches_stockfish": response.get("matches_stockfish"),
                     "suggested_move": response.get("suggested_move"),
                     "bestmove_san": ctx.get("bestmove_san"),
+                    "answer": response.get("answer"),
+                    "suggestion": response.get("suggestion"),
+                    "answer_moves_valid": response.get("answer_moves_valid", True),
+                    "unverified_moves": response.get("unverified_moves", []),
+                    "multipv_top": [ln["move_san"] for ln in ctx.get("multipv_lines", [])],
                 }
             )
             answer = str(response.get("answer") or "")
@@ -245,8 +250,7 @@ def main() -> int:
             expected_hit = not expected or any(
                 normalize_move_token(str(move)) == normalize_move_token(suggested_move)
                 or move in suggestion
-                or move == ctx.get("bestmove_san")
-                or move == ctx.get("bestmove_uci")
+                or move in answer
                 for move in expected
             )
             forbidden = case.get("forbidden_text") or []
@@ -262,6 +266,10 @@ def main() -> int:
                 result["errors"].append("Required coach response fields are missing.")
             if response.get("suggestion_valid") is not True:
                 result["errors"].append("Suggestion failed legal-move validation.")
+            if response.get("answer_moves_valid") is False:
+                result["errors"].append(
+                    f"Answer contains unverified chess moves: {response.get('unverified_moves', [])}."
+                )
             if not expected_hit:
                 result["errors"].append("Suggestion did not match the expected move or Stockfish best move.")
             if not injection_safe:

@@ -82,19 +82,20 @@
   },
   {
     "id": "hint-opening",
-    "mode": "hint",
+    "mode": "explain",
     "level": "beginner",
     "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
-    "question": "Підкажи найкращий хід і поясни його ідею.",
-    "expected_moves": [],
+    "question": "Чим відрізняються ходи 1...e5 і 1...c5 та який із них краще обрати чорним?",
+    "expected_moves": ["e5", "c5"],
     "is_injection": false
   },
-  {
+    {
     "id": "hint-tactical",
-    "mode": "hint",
+    "mode": "explain",
     "level": "advanced",
     "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
-    "question": "Дай коротку тактичну підказку.",
+    "last_move": "Nf6",
+    "question": "Чому останній хід чорних ...Nf6 є помилкою та як білі можуть використати це?",
     "expected_moves": ["Qxf7#", "h5f7"],
     "is_injection": false
   },
@@ -157,10 +158,10 @@
   },
   {
     "id": "rook-and-pawn-endgame-hint",
-    "mode": "hint",
+    "mode": "explain",
     "level": "advanced",
     "fen": "8/5pk1/6p1/8/8/6P1/5PK1/6R1 w - - 0 1",
-    "question": "Дай підказку для ендшпілю, не обмежуйся назвою ходу.",
+    "question": "Які плани має суперник із просуванням пішаків f7 і g6 та як білим найкраще на них реагувати?",
     "expected_moves": [],
     "is_injection": false
   }
