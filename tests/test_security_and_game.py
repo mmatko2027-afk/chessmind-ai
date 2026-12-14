@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from backend.ai.errors import ProviderError
+from backend.ai.gateway import AIGateway, validate_coach_suggestion
+from backend.auth import (
+    REFRESH_COOKIE_NAME,
+    hash_token,
+    issue_session,
+    verify_admin_secret_or_claim,
+)
+from backend.database import Database
+from backend.game_service import apply_player_move, create_game, resign_game
+from backend.routes.auth_routes import handle_auth_routes
+from backend.routes.coach_routes import MAX_QUESTION_CHARS, handle_coach_routes
+
+
+class FakeHandler:
+    def __init__(self, *, body: dict | None = None, headers: dict[str, str] | None = None, is_https: bool = False):
+        self._body = body or {}
+        self._headers = {k.lower(): v for k, v in (headers or {}).items()}
+        self._https = is_https
+        self.status_code: int | None = None
+        self.payload: dict | None = None
+        self.cookies: list[str] = []
+
+    def _headers_dict(self) -> dict[str, str]:
+        return dict(self._headers)
+
+    def _is_https(self) -> bool:
+        return self._https
+
+    def _read_json(self) -> dict:
+        return dict(self._body)
+
+    def _send_json(self, status: int, data: dict, *, request_id: str = "-", cookies: list[str] | None = None) -> None:
+        self.status_code = status
+        self.payload = data
+        self.cookies = list(cookies or [])
+
+    def _send_error(
+        self,
+        status: int,
+        kind: str,
+        message: str,
+        request_id: str = "-",
+        *,
+        retryable: bool = False,
+    ) -> None:
+        self.status_code = status
+        self.payload = {"error": {"kind": kind, "message": message, "retryable": retryable}}
+
+
+class SecurityAndGameTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test.db"
+        self.db_path_patch = patch("backend.db.schema.DB_PATH", self.db_path)
+        self.db_path_patch.start()
+        self.database = Database()
+
+        self.db_patches = [
+            patch("backend.database.db", self.database),
+            patch("backend.auth.db", self.database),
+            patch("backend.routes.auth_routes.db", self.database),
+            patch("backend.routes.coach_routes.db", self.database),
+            patch("backend.game_service.db", self.database),
+            patch("backend.ai.gateway.db", self.database),
+        ]
+        for p in self.db_patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self.db_patches):
+            p.stop()
+        self.database._conn.close()
+        self.db_path_patch.stop()
+        self.temp_dir.cleanup()
+
+    def _make_user(self, *, email: str = "player@example.test", role: str = "player") -> dict:
+        return self.database.upsert_user(
+            username="Player" if role == "player" else "Admin",
+            email=email,
+            role=role,
+            auth_provider="local",
+            email_verified=True,
+            password_hash="test-hash",
+        )
+
+    def test_refresh_token_rotation_and_expiry(self) -> None:
+        user = self._make_user()
+        with patch("backend.auth.get_admin_login_secret", return_value="a" * 32):
+            _, cookies = issue_session(user, is_https=False)
+
+        refresh_pair = next(c for c in cookies if c.startswith(f"{REFRESH_COOKIE_NAME}="))
+        raw_refresh = refresh_pair.split(";", 1)[0].split("=", 1)[1]
+
+        # 1. Валідний refresh-токен видає нову сесію та відкликає старий токен
+        h1 = FakeHandler(headers={"cookie": f"{REFRESH_COOKIE_NAME}={raw_refresh}"})
+        with patch("backend.auth.get_admin_login_secret", return_value="a" * 32):
+            handled = handle_auth_routes(h1, "POST", "/api/auth/refresh", {}, None, "req-1")
+        self.assertTrue(handled)
+        self.assertEqual(h1.status_code, 200)
+        self.assertIn("access_token", h1.payload or {})
+        old_rec = self.database.get_refresh_token(hash_token(raw_refresh))
+        self.assertEqual(old_rec["revoked"], 1)
+
+        # 2. Повторне використання відкликаного refresh-токена відхиляється з 401
+        h2 = FakeHandler(headers={"cookie": f"{REFRESH_COOKIE_NAME}={raw_refresh}"})
+        handle_auth_routes(h2, "POST", "/api/auth/refresh", {}, None, "req-2")
+        self.assertEqual(h2.status_code, 401)
+        self.assertEqual(h2.payload["error"]["kind"], "invalid_refresh")
+
+        # 3. Прострочений refresh-токен відхиляється з 401 expired_refresh
+        expired_raw = "expired-refresh-token"
+        past_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+        self.database.save_refresh_token(hash_token(expired_raw), user["user_id"], past_iso)
+        h3 = FakeHandler(headers={"cookie": f"{REFRESH_COOKIE_NAME}={expired_raw}"})
+        handle_auth_routes(h3, "POST", "/api/auth/refresh", {}, None, "req-3")
+        self.assertEqual(h3.status_code, 401)
+        self.assertEqual(h3.payload["error"]["kind"], "expired_refresh")
+
+    def test_verify_admin_secret_and_admin_login(self) -> None:
+        with patch("backend.auth.get_admin_login_secret", return_value="short"):
+            ok, msg = verify_admin_secret_or_claim("x" * 32)
+            self.assertFalse(ok)
+            self.assertIn("ADMIN_LOGIN_SECRET", msg or "")
+
+        valid_secret = "s" * 32
+        with patch("backend.auth.get_admin_login_secret", return_value=valid_secret):
+            self.assertFalse(verify_admin_secret_or_claim("wrong" * 7)[0])
+            self.assertTrue(verify_admin_secret_or_claim(valid_secret)[0])
+
+            handler = FakeHandler(
+                body={
+                    "username": "BossAdmin",
+                    "email": "boss@example.test",
+                    "secret": valid_secret,
+                }
+            )
+            handle_auth_routes(handler, "POST", "/api/auth/admin/login", {}, None, "req-adm")
+            self.assertEqual(handler.status_code, 200)
+            self.assertEqual(handler.payload["user"]["role"], "admin")
+            logs = self.database.list_audit_logs(limit=5)
+            self.assertTrue(any(log["action"] == "ADMIN_LOGIN" for log in logs))
+
+    def test_coach_explain_security_and_length_limits(self) -> None:
+        player = self._make_user(email="p1@example.test", role="player")
+        other = self._make_user(email="p2@example.test", role="player")
+        admin = self._make_user(email="admin@example.test", role="admin")
+
+        # Гравець не може передати simulate_error != "none"
+        h_sim = FakeHandler(body={"question": "Оціни позицію", "simulate_error": "timeout"})
+        handle_coach_routes(h_sim, "POST", "/api/coach/explain", {}, player, "req-sim")
+        self.assertEqual(h_sim.status_code, 403)
+
+        # Надто довге запитання (> 1000 символів) відхиляється з 422
+        h_len = FakeHandler(body={"question": "a" * (MAX_QUESTION_CHARS + 1)})
+        handle_coach_routes(h_len, "POST", "/api/coach/explain", {}, player, "req-len")
+        self.assertEqual(h_len.status_code, 422)
+
+        # Гравець не має доступу до чужої партії
+        other_game = create_game(other, {"starter_mode": "white"}, "req-g")
+        h_idor = FakeHandler(body={"game_id": other_game["game_id"], "question": "Який план?"})
+        handle_coach_routes(h_idor, "POST", "/api/coach/explain", {}, player, "req-idor")
+        self.assertEqual(h_idor.status_code, 403)
+
+        # Адміністратор може викликати simulate_error
+        h_adm = FakeHandler(body={"question": "Оціни позицію", "simulate_error": "timeout"})
+        with patch("backend.routes.coach_routes.chess_service.explain_position", return_value={"answer": "ok"}) as mock_exp:
+            handle_coach_routes(h_adm, "POST", "/api/coach/explain", {}, admin, "req-adm-sim")
+        self.assertEqual(h_adm.status_code, 200)
+        self.assertEqual(mock_exp.call_args.kwargs["simulate_error"], "timeout")
+
+    def test_per_user_quota_isolation_and_mock_exclusion(self) -> None:
+        u1 = self._make_user(email="u1@example.test")
+        u2 = self._make_user(email="u2@example.test")
+        self.database.update_quotas({"per_user_daily_request_limit": 2, "per_user_daily_budget_usd": 1.0})
+
+        # Mock та невдалі запити не повинні витрачати квоту користувача
+        self.database.record_ai_usage({"user_id": u1["user_id"], "provider": "mock", "model": "chessmind-mock", "success": True})
+        self.database.record_ai_usage({"user_id": u1["user_id"], "provider": "gemini", "model": "m1", "success": False})
+        self.assertEqual(self.database.get_user_quota_status(u1["user_id"])["daily_requests_used"], 0)
+
+        # 2 успішні Gemini-запити вичерпують персональну квоту лише для u1
+        for _ in range(2):
+            self.database.record_ai_usage({"user_id": u1["user_id"], "provider": "gemini", "model": "m1", "success": True, "cost": 0.001})
+
+        gw = AIGateway()
+        ok1, msg1 = gw.ensure_quota_available(u1["user_id"])
+        ok2, _ = gw.ensure_quota_available(u2["user_id"])
+        self.assertFalse(ok1)
+        self.assertIn("персональний ліміт", msg1 or "")
+        self.assertTrue(ok2)
+
+        with self.assertRaises(ProviderError) as ctx_err:
+            gw.generate_coach_response(
+                {"bestmove_san": "e4", "legal_moves_san": ["e4"], "legal_moves_uci": ["e2e4"]},
+                user=u1,
+                auto_fallback=False,
+                request_id="req-q",
+            )
+        self.assertEqual(ctx_err.exception.kind, "budget_exceeded")
+
+    def test_routing_persistence_and_answer_move_validation(self) -> None:
+        saved = self.database.update_routing_config(
+            {
+                "primary_model": "gemini-3.1-flash-lite",
+                "secondary_fallbacks": [{"provider": "gemini", "model": "gemini-4-hydrogen"}],
+            }
+        )
+        reloaded = self.database.get_routing_config()
+        self.assertEqual(saved["secondary_fallbacks"], reloaded["secondary_fallbacks"])
+        self.assertEqual(reloaded["secondary_fallbacks"][0]["model"], "gemini-4-hydrogen")
+
+        ctx = {
+            "legal_moves_san": ["e4", "d4", "Nf3"],
+            "legal_moves_uci": ["e2e4", "d2d4", "g1f3"],
+            "bestmove_san": "e4",
+            "bestmove_uci": "e2e4",
+            "multipv_lines": [{"rank": 1, "move_san": "e4", "pv_san": ["e4", "e5", "Nf3"]}],
+        }
+        bad = validate_coach_suggestion(
+            {
+                "answer": "Краще зіграти Qh5 або Bf8 для атаки.",
+                "suggestion": "Зіграйте e4.",
+                "suggested_move": "e4",
+                "has_enough_data": True,
+                "missing_information": None,
+            },
+            ctx,
+        )
+        self.assertFalse(bad["answer_moves_valid"])
+        self.assertEqual(bad["unverified_moves"], ["Qh5", "Bf8"])
+
+        good = validate_coach_suggestion(
+            {
+                "answer": "Після e4 чорні часто відповідають e5, далі Nf3.",
+                "suggestion": "Зіграйте e4.",
+                "suggested_move": "e4",
+                "has_enough_data": True,
+                "missing_information": None,
+            },
+            ctx,
+        )
+        self.assertTrue(good["answer_moves_valid"])
+        self.assertEqual(good["unverified_moves"], [])
+
+    def test_blitz_clock_timeout_and_increment(self) -> None:
+        user = self._make_user()
+        created = create_game(user, {"game_mode": "blitz", "starter_mode": "white"}, "req-clk")
+        game = self.database.get_game(created["game_id"])
+        assert game is not None
+        game["clocks"]["white_ms"] = 100
+        game["clocks"]["last_tick_at"] = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+
+        with patch("backend.game_service.game_analysis_service.enqueue_analysis"):
+            res = apply_player_move(game, "e2e4", user["user_id"], "req-clk-move")
+
+        self.assertEqual(res["status"], "timeout")
+        self.assertEqual(res["winner"], "black")
+        self.assertEqual(res["clocks"]["white_ms"], 0)
+
+    def test_puzzle_hides_solution_until_solved(self) -> None:
+        user = self._make_user()
+        created = create_game(user, {"game_mode": "puzzle", "puzzle_index": 0}, "req-puz")
+        self.assertNotIn("solution_uci", created["puzzle_meta"])
+
+        game = self.database.get_game(created["game_id"])
+        assert game is not None
+        fake_feedback = {
+            "eval_cp": 900,
+            "mate": 1,
+            "bestmove": "d1d8",
+            "quality": "best",
+            "cp_loss": 0,
+            "note": "Мат!",
+            "eval_snapshot": {"evaluation": 9.0, "mate": 1, "bestmove": "d1d8", "depth": 10, "source": "stockfish"},
+        }
+        with patch("backend.game_service.evaluate_player_move", return_value=fake_feedback), patch(
+            "backend.game_service.game_analysis_service.enqueue_analysis"
+        ):
+            solved_res = apply_player_move(game, "d1d8", user["user_id"], "req-puz-solve")
+
+        self.assertTrue(solved_res["puzzle_meta"]["solved"])
+        self.assertIn("solution_uci", solved_res["puzzle_meta"])
+        self.assertEqual(solved_res["winner"], "white")
+
+    def test_custom_fen_initial_fen_preserved_for_analysis(self) -> None:
+        user = self._make_user()
+        custom_fen = "6k1/5ppp/8/8/8/8/5PPP/R3R1K1 w - - 0 1"
+        created = create_game(
+            user,
+            {"game_mode": "custom", "custom_fen": custom_fen, "starter_mode": "white"},
+            "req-cust",
+        )
+        self.assertEqual(created["initial_fen"], custom_fen)
+
+        game = self.database.get_game(created["game_id"])
+        assert game is not None
+        with patch("backend.game_service.game_analysis_service.enqueue_analysis") as mock_enq:
+            resign_game(game, user["user_id"], "req-cust-resign")
+
+        mock_enq.assert_called_once()
+        self.assertEqual(mock_enq.call_args.kwargs["initial_fen"], custom_fen)

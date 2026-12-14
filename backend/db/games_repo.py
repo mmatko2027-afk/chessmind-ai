@@ -70,7 +70,7 @@ class GamesRepoMixin:
                         clocks_json, survival_lives, puzzle_meta_json, challenge_title,
                         mistakes_count, blunders_count, accuracy_pct, adaptive_elo_after, xp_awarded,
                         created_at, finished_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(game_id) DO UPDATE SET
                         level = excluded.level,
                         current_turn = excluded.current_turn,

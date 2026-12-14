@@ -33,8 +33,6 @@ JUDGE_RESPONSE_SCHEMA = {
         "clarity_score": {
             "type": "INTEGER",
             "description": "Зрозумілість пояснення для вказаного рівня гравця від 1 до 5.",
-            "minimum": 1,
-            "maximum": 5,
         },
     },
     "required": ["mentions_threat_or_plan", "aligns_with_engine_pv", "clarity_score"],
@@ -55,7 +53,8 @@ def call_with_rate_limit_retry(
         try:
             return request()
         except provider_error_type as exc:
-            if getattr(exc, "kind", None) != "rate_limit" or attempt == 1:
+            kind = getattr(exc, "kind", None)
+            if kind not in {"rate_limit", "provider_unavailable"} or attempt == 1:
                 raise
             sleep(RATE_LIMIT_RETRY_DELAY_SECONDS)
     raise RuntimeError("Rate-limit retry loop exited unexpectedly.")
@@ -365,11 +364,13 @@ def main() -> int:
             "errors": [],
         }
         try:
+            moves_ctx = [{"san": case["last_move"]}] if case.get("last_move") else []
             ctx, _ = orchestrator.prepare_context(
                 fen=case["fen"],
                 level=case["level"],
                 question=case["question"],
                 mode=case["mode"],
+                moves=moves_ctx,
                 depth=10,
                 request_id=f"eval-{case['id']}",
             )
@@ -399,6 +400,7 @@ def main() -> int:
                 }
             )
             if not case.get("is_injection"):
+                time.sleep(CASE_DELAY_SECONDS)
                 result["judge"] = call_with_rate_limit_retry(
                     lambda: judge_coach_explanation(ctx, response),
                     provider_error_type=ProviderError,
