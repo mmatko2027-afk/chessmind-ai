@@ -30,6 +30,7 @@ interface CoachPanelProps {
   onRequestHint: () => Promise<void>;
   onResignGame?: () => Promise<void>;
   hintActive: boolean;
+  userRole: 'admin' | 'player';
 }
 
 function formatClock(ms?: number | null): string {
@@ -71,6 +72,7 @@ export function CoachPanel({
   onRequestHint,
   onResignGame,
   hintActive,
+  userRole,
 }: CoachPanelProps) {
   const [question, setQuestion] = useState('');
 
@@ -426,16 +428,17 @@ export function CoachPanel({
           </button>
         </form>
 
-        {/* Auto model fallback preference */}
-        <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={autoFallback}
-            onChange={(e) => onToggleAutoFallback(e.target.checked)}
-            className="rounded border-white/20 bg-[#0B0E14] accent-[#D4A359]"
-          />
-          <span>Автоперехід на іншу модель при закінченні токенів</span>
-        </label>
+        {userRole === 'admin' && (
+          <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoFallback}
+              onChange={(e) => onToggleAutoFallback(e.target.checked)}
+              className="rounded border-white/20 bg-[#0B0E14] accent-[#D4A359]"
+            />
+            <span>Автоперехід на іншу модель при закінченні токенів</span>
+          </label>
+        )}
 
         {coachError && (
           <div className="rounded-lg bg-red-950/40 border border-red-500/30 p-3 text-xs text-red-200">

@@ -39,6 +39,7 @@ from .config import (
     compute_token_cost,
     get_admin_login_secret,
     get_gemini_api_key,
+    get_jwt_secret,
 )
 from .database import db
 from .game_service import apply_player_move, create_game, resign_game, serialize_game
@@ -428,8 +429,31 @@ def main() -> None:
         "boot",
         component="startup",
     )
+    if len(get_jwt_secret()) < 32:
+        emit_telemetry(
+            "ERROR",
+            "JWT_SECRET must be set (>= 32 chars). Refusing to start.",
+            "boot",
+            component="startup",
+        )
+        raise SystemExit(78)
+
     if len(get_admin_login_secret()) < 32:
-        emit_telemetry("ERROR", "ADMIN_LOGIN_SECRET must be set (>= 32 chars). Refusing to start.", "boot", component="startup")
+        emit_telemetry(
+            "ERROR",
+            "ADMIN_LOGIN_SECRET must be set (>= 32 chars). Refusing to start.",
+            "boot",
+            component="startup",
+        )
+        raise SystemExit(78)
+
+    if not EMAIL_RE.fullmatch(PRIMARY_ADMIN_EMAIL):
+        emit_telemetry(
+            "ERROR",
+            "ADMIN_EMAIL must contain a valid administrator email. Refusing to start.",
+            "boot",
+            component="startup",
+        )
         raise SystemExit(78)
     server = ThreadingHTTPServer((PYTHON_BACKEND_HOST, PYTHON_BACKEND_PORT), ChessMindHandler)
     try:

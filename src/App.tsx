@@ -114,6 +114,10 @@ export default function App() {
         setMoveBusy(false);
         setHintMove(null);
         fetchHistory();
+
+        if (nextState.status !== 'active') {
+          refreshProgression();
+        }
       },
       [fetchHistory],
     ),
@@ -202,6 +206,12 @@ export default function App() {
         }
 
         const updatedGame = (await res.json()) as GameStateResponse;
+
+        if (updatedGame.status === 'active') {
+          timeoutRequestedRef.current = null;
+          setGame(updatedGame);
+          return;
+        }
 
         setGame(updatedGame);
         fetchHistory();
@@ -300,6 +310,18 @@ export default function App() {
       setLoginBusy(false);
     }
   };
+
+  const handleGoogleSuccess = useCallback(
+    (token: string, googleUser: UserSession) => {
+      setAccessToken(token);
+      setUser(googleUser);
+      setLoginPassword('');
+      setLoginError(null);
+      setNewGameOpen(true);
+      fetchHistory();
+    },
+    [fetchHistory],
+  );
 
   const handleLogout = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' }, false);
@@ -522,6 +544,7 @@ export default function App() {
         historyLoading,
         previewFen,
         bannerNotice,
+        
       }}
       actions={{
         setActiveTab,
@@ -552,6 +575,8 @@ export default function App() {
         handleResignGame,
         handleAuthSubmit,
         createNewGame,
+        handleGoogleSuccess,
+        
       }}
       dashboard={dashboard}
     />

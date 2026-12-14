@@ -95,6 +95,10 @@ export interface AdminPanelTabProps extends AdminPanelProps {
   primaryTokens: number;
   tokenPct: number;
   handleRoleChange: (userId: string, role: UserRole) => Promise<void>;
+  perUserDailyReqInput: string;
+  setPerUserDailyReqInput: Dispatch<SetStateAction<string>>;
+  perUserDailyBudgetInput: string;
+  setPerUserDailyBudgetInput: Dispatch<SetStateAction<string>>;
 }
 
 type AdminSubTab = 'usage' | 'routing' | 'telemetry' | 'users' | 'audit';
@@ -141,6 +145,12 @@ export function AdminPanel({
   const [monthlyBudgetInput, setMonthlyBudgetInput] = useState(
     String(usageDashboard?.quotas.monthly_budget_usd ?? 100),
   );
+  const [perUserDailyReqInput, setPerUserDailyReqInput] = useState(
+    String(usageDashboard?.quotas.per_user_daily_request_limit ?? 40),
+  );
+  const [perUserDailyBudgetInput, setPerUserDailyBudgetInput] = useState(
+    String(usageDashboard?.quotas.per_user_daily_budget_usd ?? 0.5),
+  );
   const [quotaSaving, setQuotaSaving] = useState(false);
 
   const [primaryProvInput, setPrimaryProvInput] = useState(
@@ -169,6 +179,12 @@ export function AdminPanel({
       setDailyBudgetInput(String(usageDashboard.quotas.daily_budget_usd));
       setMonthlyReqInput(String(usageDashboard.quotas.monthly_request_limit));
       setMonthlyBudgetInput(String(usageDashboard.quotas.monthly_budget_usd));
+      setPerUserDailyReqInput(
+        String(usageDashboard.quotas.per_user_daily_request_limit ?? 40),
+      );
+      setPerUserDailyBudgetInput(
+        String(usageDashboard.quotas.per_user_daily_budget_usd ?? 0.5),
+      );
     }
   }, [usageDashboard?.quotas]);
 
@@ -214,7 +230,19 @@ export function AdminPanel({
     }
   };
 
-  const handleQuotaSubmit = async () => {
+    const handleQuotaSubmit = async () => {
+    const perUserRequests = Number(perUserDailyReqInput);
+    const perUserBudget = Number(perUserDailyBudgetInput);
+
+    if (
+      !Number.isInteger(perUserRequests) ||
+      perUserRequests < 1 ||
+      !Number.isFinite(perUserBudget) ||
+      perUserBudget <= 0
+    ) {
+      return;
+    }
+
     setQuotaSaving(true);
     try {
       await onSaveQuotas({
@@ -222,6 +250,8 @@ export function AdminPanel({
         daily_budget_usd: Number(dailyBudgetInput) || 5,
         monthly_request_limit: Number(monthlyReqInput) || 5000,
         monthly_budget_usd: Number(monthlyBudgetInput) || 100,
+        per_user_daily_request_limit: perUserRequests,
+        per_user_daily_budget_usd: perUserBudget,
       });
     } finally {
       setQuotaSaving(false);
@@ -242,6 +272,10 @@ export function AdminPanel({
     fallbackEnabledInput, setFallbackEnabledInput, maxRetriesInput, setMaxRetriesInput,
     routingSaving, setRoutingSaving, filteredLogs, totalTokens, primaryTokens, tokenPct,
     handleRoleChange,
+    perUserDailyReqInput,
+    setPerUserDailyReqInput,
+    perUserDailyBudgetInput,
+    setPerUserDailyBudgetInput,
   };
 
   return (

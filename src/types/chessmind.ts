@@ -451,6 +451,8 @@ export interface UsageQuotaConfig {
   monthly_request_limit: number;
   monthly_budget_usd: number;
   model_token_limit: number;
+  per_user_daily_request_limit: number;
+  per_user_daily_budget_usd: number;
 }
 
 export interface AiUsageEvent {

@@ -25,10 +25,10 @@ PUZZLE_BANK = [
         "puzzle_id": "puz_knight_fork",
         "title": "Королівська вилка конем",
         "theme": "Подвійний удар",
-        "goal": "Зробіть вилку на короля і ферзя.",
-        "fen": "r2q1rk1/ppp2ppp/2n5/3np3/2B5/2N2N2/PPPP1PPP/R1BQ1RK1 w - - 0 1",
+        "goal": "Зробіть вилку конем на короля і ферзя.",
+        "fen": "3q4/6k1/8/2N5/8/8/8/K7 w - - 0 1",
         "player_color": "white",
-        "solution_uci": ["c3d5", "c4d5"],
+        "solution_uci": ["c5e6"],
     },
     {
         "puzzle_id": "puz_scholar_mate",
@@ -487,7 +487,7 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
         sol = game["puzzle_meta"].get("solution_uci") or []
         if mv.uci in sol:
             game["puzzle_meta"]["solved"] = True
-            game["status"] = "checkmate"
+            game["status"] = "solved"
             game["winner"] = player_color
 
     if game.get("game_mode") == "survival" and game.get("survival_lives") is not None:

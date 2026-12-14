@@ -12,8 +12,32 @@ from .errors import ProviderError
 from .prompts import PROMPT_VERSION
 from .providers import provider_manager
 SAN_MENTION_RE = re.compile(
-    r"\b(?:O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][18]=[QRBN][+#]?)\b"
+    r"\b(?:"
+    r"O-O-O|O-O|"
+    r"[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|"
+    r"[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?|"
+    r"[a-h][18]=[QRBN][+#]?|"
+    r"[a-h][1-8][+#]?"
+    r")\b"
 )
+
+PAWN_MOVE_RE = re.compile(r"^[a-h][1-8][+#]?$")
+
+
+def is_unverified_move(
+    move: str,
+    allowed_san: set[str],
+) -> bool:
+    normalized = _normalize_move(move).rstrip("+#")
+
+    if normalized in allowed_san:
+        return False
+
+    # Plain square coordinates are ambiguous without chess context.
+    if PAWN_MOVE_RE.fullmatch(move):
+        return False
+
+    return True
 def _normalize_move(move: str) -> str:
     return move.strip().replace("0-0-0", "O-O-O").replace("0-0", "O-O")
 
@@ -66,7 +90,10 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
     for move in mentioned_moves:
         normalized = _normalize_move(move).rstrip("+#")
 
-        if normalized not in allowed_san and normalized not in unverified_moves:
+        if (
+            is_unverified_move(move, allowed_san)
+            and normalized not in unverified_moves
+        ):
             unverified_moves.append(normalized)
 
     if selected_move is None:

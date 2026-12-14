@@ -25,8 +25,12 @@ export function UsageTab(props: AdminPanelTabProps) {
     setMonthlyReqInput,
     monthlyBudgetInput,
     setMonthlyBudgetInput,
+    perUserDailyReqInput,
+    setPerUserDailyReqInput,
+    perUserDailyBudgetInput,
+    setPerUserDailyBudgetInput,
     quotaSaving,
-    handleQuotaSubmit
+    handleQuotaSubmit,
   } = props;
 
   return (
@@ -54,6 +58,36 @@ export function UsageTab(props: AdminPanelTabProps) {
                 </button>
               ))}
             </div>
+
+            <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+                  <div className="text-[11px] font-semibold text-slate-300">
+                    Персональні денні ліміти для кожного користувача
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <label className="space-y-0.5">
+                      <span className="text-slate-400 block">Запитів на користувача</span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={perUserDailyReqInput}
+                        onChange={(e) => setPerUserDailyReqInput(e.target.value)}
+                        className="w-full bg-[#0B0E14] border border-white/10 rounded px-2 py-1 font-mono text-white"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-400 block">Бюджет на користувача ($)</span>
+                      <input
+                        type="number"
+                        min={0.01}
+                        step={0.01}
+                        value={perUserDailyBudgetInput}
+                        onChange={(e) => setPerUserDailyBudgetInput(e.target.value)}
+                        className="w-full bg-[#0B0E14] border border-white/10 rounded px-2 py-1 font-mono text-white"
+                      />
+                    </label>
+                  </div>
+                </div>
 
             {/* User & Provider Filters */}
             <div className="grid grid-cols-2 gap-2">

@@ -175,25 +175,65 @@ def authenticate_request(headers: dict[str, str]) -> dict[str, Any] | None:
 def verify_csrf_origin(method: str, headers: dict[str, str]) -> bool:
     if method.upper() in ("GET", "HEAD", "OPTIONS"):
         return True
-    # Bearer-only API requests without cookies or with explicit X-Requested-With on same origin are checked
+
     origin = (headers.get("origin") or headers.get("Origin") or "").strip()
     referer = (headers.get("referer") or headers.get("Referer") or "").strip()
-    host = (headers.get("x-forwarded-host") or headers.get("X-Forwarded-Host") or headers.get("host") or headers.get("Host") or "").strip().lower()
+
     if not origin and not referer:
-        # Non-browser or same-host fetch without Origin
-        return True
+        requested_with = (
+            headers.get("x-requested-with")
+            or headers.get("X-Requested-With")
+            or ""
+        ).strip()
+
+        if requested_with.lower() == "xmlhttprequest":
+            return True
+
+        auth_header = (
+            headers.get("authorization")
+            or headers.get("Authorization")
+            or ""
+        ).strip()
+
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            return bool(token and verify_access_token(token))
+
+        return False
+
+    host = (
+        headers.get("x-forwarded-host")
+        or headers.get("X-Forwarded-Host")
+        or headers.get("host")
+        or headers.get("Host")
+        or ""
+    ).strip().lower()
+
     candidate = origin or referer
+
     try:
         parsed = urllib.parse.urlparse(candidate)
+
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+
         cand_host = parsed.netloc.lower()
+
         if not host:
             return True
+
         if cand_host == host:
             return True
-        # Allow localhost <-> 127.0.0.1 in local dev
-        if cand_host.split(":")[0] in ("localhost", "127.0.0.1") and host.split(":")[0] in ("localhost", "127.0.0.1"):
+
+        # Allow localhost <-> 127.0.0.1 in local development
+        if (
+            cand_host.split(":")[0] in ("localhost", "127.0.0.1")
+            and host.split(":")[0] in ("localhost", "127.0.0.1")
+        ):
             return True
+
         return False
+
     except Exception:
         return False
 

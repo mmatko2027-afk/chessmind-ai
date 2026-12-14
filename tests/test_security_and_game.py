@@ -14,6 +14,7 @@ from backend.auth import (
     issue_session,
     verify_admin_secret_or_claim,
 )
+from backend.config import PRIMARY_ADMIN_EMAIL
 from backend.database import Database
 from backend.game_service import apply_player_move, create_game, resign_game
 from backend.routes.auth_routes import handle_auth_routes
@@ -136,14 +137,16 @@ class SecurityAndGameTests(unittest.TestCase):
             self.assertFalse(verify_admin_secret_or_claim("wrong" * 7)[0])
             self.assertTrue(verify_admin_secret_or_claim(valid_secret)[0])
 
-            handler = FakeHandler(
-                body={
-                    "username": "BossAdmin",
-                    "email": "boss@example.test",
-                    "secret": valid_secret,
-                }
-            )
-            handle_auth_routes(handler, "POST", "/api/auth/admin/login", {}, None, "req-adm")
+            with patch("backend.routes.auth_routes.PRIMARY_ADMIN_EMAIL", "admin@example.test"):
+                handler = FakeHandler(
+                    body={
+                        "username": "BossAdmin",
+                        "email": "admin@example.test",
+                        "secret": valid_secret,
+                    }
+                )
+                handle_auth_routes(handler, "POST", "/api/auth/admin/login", {}, None, "req-adm")
+
             self.assertEqual(handler.status_code, 200)
             self.assertEqual(handler.payload["user"]["role"], "admin")
             logs = self.database.list_audit_logs(limit=5)

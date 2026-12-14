@@ -21,6 +21,12 @@ class DatabaseBase:
             self._conn.row_factory = sqlite3.Row
             self._init_schema()
 
+    def close(self) -> None:
+            with self._lock:
+                if self._conn is not None:
+                    self._conn.close()
+                    self._conn = None
+
     def _init_schema(self) -> None:
             with self._lock:
                 cur = self._conn.cursor()

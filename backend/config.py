@@ -42,20 +42,23 @@ ANTHROPIC_DEFAULT_MODEL = (
     or "claude-3-5-haiku-latest"
 )
 
-PRIMARY_ADMIN_EMAIL = (
-    os.environ.get("ADMIN_EMAIL", "chess.m.m.mind@gmail.com").strip().lower()
-    or "chess.m.m.mind@gmail.com"
-)
+PRIMARY_ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "").strip().lower()
 PRIMARY_ADMIN_NAME = (os.environ.get("ADMIN_NAME", "Марина").strip() or "Марина")
 
-# Ephemeral in-memory fallback JWT secret if JWT_SECRET is not provided in env
+# Ephemeral JWT secret is allowed only outside production
 _EPHEMERAL_JWT_SECRET = secrets.token_hex(32)
 
 
 def get_jwt_secret() -> str:
     env_secret = os.environ.get("JWT_SECRET", "").strip()
-    return env_secret if len(env_secret) >= 16 else _EPHEMERAL_JWT_SECRET
 
+    if len(env_secret) >= 32:
+        return env_secret
+
+    if os.environ.get("NODE_ENV", "").strip().lower() == "production":
+        return ""
+
+    return _EPHEMERAL_JWT_SECRET
 
 def get_admin_login_secret() -> str:
     return os.environ.get("ADMIN_LOGIN_SECRET", "").strip()

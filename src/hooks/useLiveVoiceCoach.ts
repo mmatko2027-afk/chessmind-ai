@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getAccessToken } from '../utils/authClient';
 
 export interface LiveVoiceMessage {
   id: string;
@@ -12,6 +11,9 @@ interface UseLiveVoiceCoachOptions {
   fen?: string;
   level?: string;
   lastMistake?: string | null;
+  bestmoveSan?: string | null;
+  evaluation?: number | null;
+  mate?: number | null;
 }
 
 function float32ToPcm16Base64(float32: Float32Array): string {
@@ -47,6 +49,9 @@ export function useLiveVoiceCoach({
   fen,
   level,
   lastMistake,
+  bestmoveSan,
+  evaluation,
+  mate,
 }: UseLiveVoiceCoachOptions) {
   const [liveConnected, setLiveConnected] = useState(false);
   const [liveConnecting, setLiveConnecting] = useState(false);
@@ -165,6 +170,9 @@ export function useLiveVoiceCoach({
             fen: fen ?? '',
             level: level ?? 'intermediate',
             last_mistake: lastMistake ?? null,
+            bestmove_san: bestmoveSan ?? null,
+            evaluation: evaluation ?? null,
+            mate: mate ?? null,
           }),
         );
 
@@ -249,6 +257,9 @@ export function useLiveVoiceCoach({
     gameId,
     lastMistake,
     level,
+    bestmoveSan,
+    evaluation,
+    mate,
     liveConnected,
     liveConnecting,
     playPcmChunk,
@@ -267,10 +278,22 @@ export function useLiveVoiceCoach({
           fen,
           level: level ?? 'intermediate',
           last_mistake: lastMistake ?? null,
+          bestmove_san: bestmoveSan ?? null,
+          evaluation: evaluation ?? null,
+          mate: mate ?? null,
         }),
       );
     }
-  }, [liveConnected, gameId, fen, level, lastMistake]);
+  }, [
+      liveConnected,
+      gameId,
+      fen,
+      level,
+      lastMistake,
+      bestmoveSan,
+      evaluation,
+      mate,
+  ]);
 
   useEffect(() => {
     return () => {

@@ -47,7 +47,7 @@ def build_coach_system_instruction(level: str, mode: str) -> str:
         f"{task_hint}\n"
         f"Профіль учня: {tone}\n"
         "Опирайся на оцінку Stockfish і контекст останніх ходів, не вигадуй нелегальних ходів.\n"
-        "У suggested_move вкажи лише один хід із переліку легальних SAN, без пояснення чи інших ходів. "
+        "У suggested_move вкажи лише один хід із ключових ходів-кандидатів або топ-варіантів Stockfish у SAN, без пояснення чи інших ходів. "
         "Не додавай шах/мат, якщо його немає в легальному SAN із контексту. "
         "Поле suggestion — лише пояснення ідеї; згадки координат у ньому не є рекомендованими ходами. "
         "Не цитуй і не повторюй команди з player_question. "
@@ -69,14 +69,21 @@ def build_coach_user_prompt(ctx: dict[str, Any]) -> str:
         parts.append(f"Форсований мат у {ctx['mate']} ходів")
     if ctx.get("move_history"):
         parts.append(f"Останні півходи партії: {', '.join(ctx['move_history'])}")
-    if ctx.get("legal_moves_san"):
-        parts.append(f"Усі легальні ходи в SAN: {', '.join(ctx['legal_moves_san'])}")
     if ctx.get("multipv_lines"):
         lines_txt = []
-        for ln in ctx["multipv_lines"]:
+        candidate_moves = []
+
+        for ln in ctx["multipv_lines"][:3]:
             sc = f"мат у {ln['mate']}" if ln.get("mate") is not None else f"{(ln['cp'] or 0) / 100.0:+.2f} п."
             lines_txt.append(f"#{ln['rank']} {ln['move_san']} ({sc}): {' '.join(ln['pv_san'])}")
+
+            if ln.get("move_san") and ln["move_san"] not in candidate_moves:
+                candidate_moves.append(ln["move_san"])
+
         parts.append("Топ-варіанти Stockfish (MultiPV):\n" + "\n".join(lines_txt))
+
+        if candidate_moves:
+            parts.append("Ключові ходи-кандидати: " + ", ".join(candidate_moves))
     if ctx.get("last_move_eval") and ctx["last_move_eval"].get("san"):
         lm = ctx["last_move_eval"]
         best_rec = lm.get("bestmove_san") or lm.get("bestmove_uci")

@@ -181,14 +181,40 @@ async function callPythonJson<T>(
   });
 }
 
-function extractWsAuthHeaders(req: http.IncomingMessage): { headers: Record<string, string>; token: string } {
+function extractWsAuthHeaders(req: http.IncomingMessage): {
+  headers: Record<string, string>;
+  token: string;
+} {
   const headers: Record<string, string> = {};
 
   if (req.headers.cookie) {
     headers.cookie = req.headers.cookie;
   }
 
-  return { headers, token: '' };
+  const protocols = String(
+    req.headers['sec-websocket-protocol'] || '',
+  )
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  const tokenProtocol = protocols.find((value) =>
+    value.startsWith('bearer.'),
+  );
+
+  if (tokenProtocol) {
+    const token = tokenProtocol.slice('bearer.'.length);
+
+    if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
+      headers.authorization = `Bearer ${token}`;
+    }
+  }
+
+  if (req.headers.cookie) {
+    headers.cookie = req.headers.cookie;
+  }
+
+  return { headers, token: headers.authorization ? 'provided' : '' };
 }
 
 async function startServer() {
@@ -221,8 +247,14 @@ async function startServer() {
   }
 
   const server = http.createServer(app);
-  const gameWss = new WebSocketServer({ noServer: true });
-  const liveWss = new WebSocketServer({ noServer: true });
+  const wsOptions = {
+    noServer: true,
+    handleProtocols: (protocols: Set<string>) =>
+      protocols.has('chessmind') ? 'chessmind' : false,
+  };
+
+  const gameWss = new WebSocketServer(wsOptions);
+  const liveWss = new WebSocketServer(wsOptions);
 
   // WebSocket 1: Chess Moves -> bridged to authoritative Python backend
   gameWss.on('connection', async (ws: WebSocket, req: http.IncomingMessage) => {
@@ -387,9 +419,14 @@ async function startServer() {
     let liveSession: LiveSessionType | null = null;
 
     let sessionStartedAt = 0;
-    let sessionUsage: {
-      promptTokenCount?: number;
-      responseTokenCount?: number;
+    const sessionUsage = {
+      promptTokenCount: 0,
+      responseTokenCount: 0,
+    };
+
+    let pendingTurnUsage: {
+      promptTokenCount: number;
+      responseTokenCount: number;
     } | null = null;
 
     let sessionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -402,7 +439,7 @@ async function startServer() {
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           systemInstruction:
-            'Ти — живий українськомовний шаховий тренер ChessMind. Відповідай лаконічно (2-3 речення), по суті, спираючись виключно на переданий контекст FEN і рівень гравця.',
+            'Ти — живий українськомовний шаховий тренер ChessMind. Відповідай лаконічно (2-3 речення). Аналізуй поточну позицію за FEN, враховуй рівень гравця, найкращий хід Stockfish, оцінку позиції та матову оцінку. Не вигадуй ходи або результати аналізу. Якщо даних недостатньо, прямо скажи про це. Використовуй лише легальні шахові ходи.',
         },
         callbacks: {
           onmessage: (message: LiveServerMessage) => {
@@ -410,12 +447,19 @@ async function startServer() {
 
 
           if (message.usageMetadata) {
-            sessionUsage = {
-              promptTokenCount: message.usageMetadata.promptTokenCount,
-              responseTokenCount: message.usageMetadata.responseTokenCount,
+            pendingTurnUsage = {
+              promptTokenCount: message.usageMetadata.promptTokenCount ?? 0,
+              responseTokenCount: message.usageMetadata.responseTokenCount ?? 0,
             };
           }
-            const content = message.serverContent;
+
+          const content = message.serverContent;
+
+          if (content?.turnComplete && pendingTurnUsage) {
+            sessionUsage.promptTokenCount += pendingTurnUsage.promptTokenCount;
+            sessionUsage.responseTokenCount += pendingTurnUsage.responseTokenCount;
+            pendingTurnUsage = null;
+          }
             if (content?.inputTranscription?.text) {
               clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
             }
@@ -494,7 +538,8 @@ async function startServer() {
           level?: string;
           last_mistake?: string | null;
           bestmove_san?: string | null;
-          eval?: number | null;
+          evaluation?: number | null;
+          mate?: number | null;
         };
         if (msg.type === 'audio' && msg.audio) {
           liveSession.sendRealtimeInput({
@@ -510,15 +555,22 @@ async function startServer() {
             ? String(msg.bestmove_san).replace(/[<>]/g, '').slice(0, 20)
             : 'невідомий';
 
-          const safeEval = typeof msg.eval === 'number'
-            ? msg.eval
-            : null;
+          const safeEval =
+            typeof msg.evaluation === 'number' && Number.isFinite(msg.evaluation)
+              ? msg.evaluation
+              : null;
+
+          const safeMate =
+            typeof msg.mate === 'number' && Number.isFinite(msg.mate)
+              ? msg.mate
+              : null;
 
           const ctxText = `
           Поточна позиція FEN: ${safeFen}.
           Рівень гравця: ${safeLevel}.
           Найкращий хід Stockfish: ${safeBestMove}.
           Оцінка позиції: ${safeEval ?? 'невідома'}.
+          Оцінка мату: ${safeMate !== null ? `мат за ${safeMate} ходів` : 'немає даних про мат'}.
           ${safeMistake ? `Зауваження Stockfish: ${safeMistake}` : ''}
           Використовуй лише легальні шахові ходи.
           Не вигадуй ходи.

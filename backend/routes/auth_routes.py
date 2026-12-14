@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 import re
+import threading
+import time
 from typing import Any
 
 from ..auth import (build_google_oauth_start, clear_session_cookies, exchange_google_oauth_callback, hash_password, hash_token, issue_session, parse_cookies, verify_admin_secret_or_claim, verify_password)
@@ -10,7 +13,51 @@ from ..database import db
 from ..telemetry import emit_telemetry
 
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+LOGIN_RATE_LIMIT = 5
+LOGIN_RATE_WINDOW = 300
 
+_login_attempts: dict[str, deque[float]] = defaultdict(deque)
+_login_rate_lock = threading.Lock()
+
+
+def _login_rate_keys(handler, email: str) -> tuple[str, str]:
+    client = getattr(handler, "client_address", None)
+    ip = str(client[0]) if client else "unknown"
+    normalized_email = email.strip().lower()
+
+    return f"ip:{ip}", f"email:{normalized_email}"
+
+
+def _login_rate_remaining(keys: tuple[str, str]) -> int:
+    now = time.monotonic()
+    retry_after = 0
+
+    with _login_rate_lock:
+        for key in list(_login_attempts):
+            attempts = _login_attempts[key]
+
+            while attempts and now - attempts[0] >= LOGIN_RATE_WINDOW:
+                attempts.popleft()
+
+            if not attempts:
+                del _login_attempts[key]
+
+        for key in keys:
+            attempts = _login_attempts[key]
+
+            if len(attempts) >= LOGIN_RATE_LIMIT:
+                wait = LOGIN_RATE_WINDOW - (now - attempts[0])
+                retry_after = max(retry_after, int(wait) + 1)
+
+    return retry_after
+
+
+def _record_failed_login(keys: tuple[str, str]) -> None:
+    now = time.monotonic()
+
+    with _login_rate_lock:
+        for key in keys:
+            _login_attempts[key].append(now)
 
 def handle_auth_routes(handler, method: str, path: str, qs: dict[str, list[str]], user: dict[str, Any] | None, req_id: str) -> bool:
     headers = handler._headers_dict()
@@ -59,10 +106,31 @@ def handle_auth_routes(handler, method: str, path: str, qs: dict[str, list[str]]
         body = handler._read_json()
         email = str(body.get("email") or "").strip().lower()
         password = str(body.get("password") or "")
-        found = db.find_user_by_email(email)
-        if not found or not verify_password(password, found.get("password_hash")):
-            handler._send_error(401, "invalid_credentials", "Невірний email або пароль.", req_id)
+
+        rate_keys = _login_rate_keys(handler, email)
+        retry_after = _login_rate_remaining(rate_keys)
+
+        if retry_after:
+            handler._send_error(
+                429,
+                "too_many_attempts",
+                "Забагато невдалих спроб. Спробуйте пізніше.",
+                req_id,
+            )
             return True
+
+        found = db.find_user_by_email(email)
+
+        if not found or not verify_password(password, found.get("password_hash")):
+            _record_failed_login(rate_keys)
+            handler._send_error(
+                401,
+                "invalid_credentials",
+                "Невірний email або пароль.",
+                req_id,
+            )
+            return True
+
         updated = db.upsert_user(
             username=found["username"],
             email=found["email"],
@@ -70,8 +138,11 @@ def handle_auth_routes(handler, method: str, path: str, qs: dict[str, list[str]]
             auth_provider=found["auth_provider"],
             email_verified=found["email_verified"],
         )
+
         tok, cookies = issue_session(updated, is_https=handler._is_https())
+
         emit_telemetry("INFO", f"Login {email}", req_id, component="auth")
+
         handler._send_json(
             200,
             {"user": db.to_public_user(updated), "access_token": tok},
@@ -84,21 +155,83 @@ def handle_auth_routes(handler, method: str, path: str, qs: dict[str, list[str]]
         username = str(body.get("username") or "").strip()
         email = str(body.get("email") or "").strip().lower()
         secret = str(body.get("secret") or "")
+
+        rate_keys = _login_rate_keys(handler, email)
+        retry_after = _login_rate_remaining(rate_keys)
+
+        if retry_after:
+            handler._send_error(
+                429,
+                "too_many_attempts",
+                "Забагато невдалих спроб. Спробуйте пізніше.",
+                req_id,
+            )
+            return True
+
         if len(username) < 2 or not EMAIL_RE.match(email) or len(secret) < 32:
-            handler._send_error(422, "validation_error", "Вкажіть імʼя, email та секрет (>= 32 символи).", req_id)
+            handler._send_error(
+                422,
+                "validation_error",
+                "Вкажіть імʼя, email та секрет (>= 32 символи).",
+                req_id,
+            )
             return True
-        ok, err_msg = verify_admin_secret_or_claim(secret)
+
+        existing = db.find_user_by_email(email)
+        is_primary_admin = email == PRIMARY_ADMIN_EMAIL.strip().lower()
+        is_existing_admin = bool(existing and existing.get("role") == "admin")
+
+        if not is_primary_admin and not is_existing_admin:
+            _record_failed_login(rate_keys)
+            handler._send_error(
+                401,
+                "invalid_admin_credentials",
+                "Доступ заборонено.",
+                req_id,
+            )
+            return True
+
+        if existing and existing.get("role") != "admin":
+            _record_failed_login(rate_keys)
+            handler._send_error(
+                401,
+                "invalid_admin_credentials",
+                "Доступ заборонено.",
+                req_id,
+            )
+            return True
+
+        ok, _ = verify_admin_secret_or_claim(secret)
+
         if not ok:
-            handler._send_error(401, "invalid_admin_secret", err_msg or "Доступ заборонено.", req_id)
+            _record_failed_login(rate_keys)
+            handler._send_error(
+                401,
+                "invalid_admin_credentials",
+                "Доступ заборонено.",
+                req_id,
+            )
             return True
-        admin_user = db.upsert_user(
-            username=username,
-            email=email,
-            role="admin",
-            auth_provider="local",
-            email_verified=True,
-        )
+
+        if existing:
+            admin_user = db.upsert_user(
+                username=existing["username"],
+                email=existing["email"],
+                role="admin",
+                auth_provider=existing["auth_provider"],
+                email_verified=existing["email_verified"],
+            )
+        else:
+            admin_user = db.upsert_user(
+                username=username,
+                email=email,
+                role="admin",
+                auth_provider="local",
+                email_verified=True,
+            )
+
         tok, cookies = issue_session(admin_user, is_https=handler._is_https())
+
         db.add_audit_log(
             actor_id=admin_user["user_id"],
             actor_email=admin_user["email"],
@@ -107,6 +240,7 @@ def handle_auth_routes(handler, method: str, path: str, qs: dict[str, list[str]]
             details="Admin authenticated",
             request_id=req_id,
         )
+
         handler._send_json(
             200,
             {"user": db.to_public_user(admin_user), "access_token": tok},

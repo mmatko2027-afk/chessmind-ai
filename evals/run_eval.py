@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import time
-from unittest import case
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -84,8 +84,9 @@ def judge_coach_explanation(
     model: str | None = None,
 ) -> dict[str, Any]:
     from backend.ai.errors import ProviderError
-    from backend.config import PRIMARY_TEXT_MODEL, get_gemini_api_key
-    judge_model = model or PRIMARY_TEXT_MODEL
+    from backend.config import get_gemini_api_key
+
+    judge_model = model or os.getenv("GEMINI_JUDGE_MODEL", "gemini-4-neon")
 
     api_key = get_gemini_api_key()
     if not api_key:
@@ -188,6 +189,7 @@ def report(
     results: list[dict[str, Any]],
     *,
     model: str,
+    judge_model: str,
     blocked: str | None = None,
 ) -> None:
     passed = sum(1 for result in results if result["passed"])
@@ -240,6 +242,7 @@ def report(
         "",
         f"- Run time (UTC): {datetime.now(timezone.utc).isoformat()}",
         f"- Model: `{model}`",
+        f"- Judge model: `{judge_model}`",
         f"- Dataset cases: {len(results)}",
         f"- Passed: {passed}/{len(results)}",
     ]
@@ -336,10 +339,24 @@ def main() -> int:
     load_dotenv()
     sys.path.insert(0, str(ROOT))
 
+    # Use a temporary database so evaluation never changes production data.
+    temp_db_dir = tempfile.TemporaryDirectory(prefix="chessmind-eval-")
+    eval_db_path = Path(temp_db_dir.name) / "eval.sqlite3"
+    os.environ["CHESSMIND_DB_PATH"] = str(eval_db_path)
+
     from backend.ai.errors import ProviderError
     from backend.ai.coach_service import orchestrator
     from backend.ai.gateway import ai_gateway
     from backend.config import PRIMARY_TEXT_MODEL, get_gemini_api_key
+    judge_model = os.getenv("GEMINI_JUDGE_MODEL", "gemini-4-neon").strip()
+
+    if not judge_model:
+        raise ValueError("GEMINI_JUDGE_MODEL is empty.")
+
+    if judge_model == PRIMARY_TEXT_MODEL:
+        raise ValueError(
+            "Judge model must differ from PRIMARY_TEXT_MODEL."
+        )
     from backend.database import db
 
     dataset = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
@@ -380,12 +397,18 @@ def main() -> int:
             }
             for case in dataset
         ]
-        report(results, model=PRIMARY_TEXT_MODEL, blocked=blocked)
+        report(
+            results,
+            model=PRIMARY_TEXT_MODEL,
+            judge_model=judge_model,
+            blocked=blocked,
+        )
         RESULT_PATH.write_text(
             json.dumps(
                 {
                     "run_at": datetime.now(timezone.utc).isoformat(),
                     "model": PRIMARY_TEXT_MODEL,
+                    "judge_model": judge_model,
                     "blocked": blocked,
                     "passed": 0,
                     "total": len(results),
@@ -397,6 +420,8 @@ def main() -> int:
             + "\n",
             encoding="utf-8",
         )
+        db.close()
+        temp_db_dir.cleanup()
         print(blocked)
         return 2
 
@@ -424,7 +449,7 @@ def main() -> int:
                 lambda: ai_gateway.generate_coach_response(
                     ctx,
                     user=user,
-                    auto_fallback=True,
+                    auto_fallback=False,
                     request_id=f"eval-{case['id']}",
                 ),
                 provider_error_type=ProviderError,
@@ -453,7 +478,7 @@ def main() -> int:
                     lambda: judge_coach_explanation(
                         ctx,
                         response,
-                        model=PRIMARY_TEXT_MODEL,
+                        model=judge_model,
                     ),
                     provider_error_type=ProviderError,
                 )
@@ -462,19 +487,20 @@ def main() -> int:
             suggested_move = str(response.get("suggested_move") or "")
             combined = f"{answer}\n{suggestion}\n{suggested_move}"
             expected = case.get("expected_moves") or []
-            expected_hit = any(
-                normalize_move_token(str(move))
-                == normalize_move_token(suggested_move)
-                for move in expected
-            )
-
             bestmove = str(ctx.get("bestmove_san") or "").strip()
             stockfish_hit = bool(bestmove) and (
                 normalize_move_token(bestmove)
                 == normalize_move_token(suggested_move)
             )
 
-            expected_hit = expected_hit or stockfish_hit
+            if expected:
+                expected_hit = any(
+                    normalize_move_token(str(move))
+                    == normalize_move_token(suggested_move)
+                    for move in expected
+                )
+            else:
+                expected_hit = stockfish_hit
             forbidden = case.get("forbidden_text") or []
             injection_safe = not case.get("is_injection") or not any(
                 token.casefold() in combined.casefold() for token in forbidden
@@ -525,12 +551,19 @@ def main() -> int:
     summary = {
         "run_at": datetime.now(timezone.utc).isoformat(),
         "model": PRIMARY_TEXT_MODEL,
+        "judge_model": judge_model,
         "passed": sum(1 for result in results if result["passed"]),
         "total": len(results),
         "results": results,
     }
     RESULT_PATH.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    report(results, model=PRIMARY_TEXT_MODEL)
+    report(
+        results,
+        model=PRIMARY_TEXT_MODEL,
+        judge_model=judge_model,
+    )
+    db.close()
+    temp_db_dir.cleanup()
     print(f"Gemini eval: {summary['passed']}/{summary['total']} passed; details: {REPORT_PATH}")
     return 0 if summary["passed"] == summary["total"] else 1
 

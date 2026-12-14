@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  FileDown,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -45,7 +46,8 @@ export function HistoryPanel({
   const [plyIndex, setPlyIndex] = useState<number>(0);
   const [analysisJob, setAnalysisJob] = useState<AnalysisJobResponse | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
-
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const selectedGame = useMemo(
     () => history.find((g) => g.game_id === selectedId) ?? null,
     [history, selectedId],
@@ -73,6 +75,49 @@ export function HistoryPanel({
     }
     loadAnalysis(selectedId, false);
   }, [selectedId, loadAnalysis]);
+
+  const downloadGamePdf = useCallback(async (gameId: string) => {
+    setPdfLoading(true);
+    setPdfError(null);
+
+    try {
+      const res = await apiFetch(
+        `/api/games/${encodeURIComponent(gameId)}/export/pdf`,
+      );
+
+      if (!res.ok) {
+        throw new Error(`Не вдалося завантажити PDF (HTTP ${res.status}).`);
+      }
+
+      const blob = await res.blob();
+
+      if (blob.size === 0) {
+        throw new Error('Сервер повернув порожній PDF-файл.');
+      }
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+
+      const safeId = gameId.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+      link.href = url;
+      link.download = `chessmind-game-${safeId}.pdf`;
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setPdfError(
+        error instanceof Error
+          ? error.message
+          : 'Помилка завантаження PDF-звіту.',
+      );
+    } finally {
+      setPdfLoading(false);
+    }
+  }, []);
 
   const openGameReview = (item: GameHistoryItem) => {
     setSelectedId(item.game_id);
@@ -138,6 +183,22 @@ export function HistoryPanel({
               {analysisResult?.accuracy_pct ?? selectedGame.accuracy_pct ?? 100}%
             </strong>
           </span>
+        </div>
+
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={pdfLoading}
+            onClick={() => downloadGamePdf(selectedGame.game_id)}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#1A2130] hover:bg-[#232D42] border border-white/10 text-xs text-slate-200 transition-colors disabled:opacity-50"
+          >
+            <FileDown className="w-4 h-4" />
+            {pdfLoading ? 'Завантаження PDF...' : 'Завантажити PDF-звіт партії'}
+          </button>
+
+          {pdfError && (
+            <p className="text-xs text-red-300">{pdfError}</p>
+          )}
         </div>
 
         {/* Post-Game Stockfish Analysis Card */}

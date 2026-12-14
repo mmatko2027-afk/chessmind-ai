@@ -50,7 +50,12 @@ export function useGameWebSocket({
       const wsUrl =
         `${proto}//${window.location.host}/ws/games/${encodeURIComponent(gameId)}`;
 
-      const ws = new WebSocket(wsUrl);
+      const token = getAccessToken();
+
+      const ws = new WebSocket(
+        wsUrl,
+        token ? ['chessmind', `bearer.${token}`] : ['chessmind'],
+      );
       wsRef.current = ws;
 
       ws.onopen = () => {

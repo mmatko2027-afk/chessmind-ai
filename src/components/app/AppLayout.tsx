@@ -86,6 +86,7 @@ interface AppLayoutActions {
   handleAskCoach: (question: string) => Promise<CoachResponse | null>;
   handleRequestHint: () => Promise<void>;
   handleResignGame: () => Promise<void>;
+  handleGoogleSuccess: (token: string, user: UserSession) => void;
   handleAuthSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
   createNewGame: (
     level: GameLevel,
@@ -168,6 +169,7 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
     handleResignGame,
     handleAuthSubmit,
     createNewGame,
+    handleGoogleSuccess,
   } = actions;
   const {
     logs,
@@ -402,6 +404,7 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
                   onRequestHint={handleRequestHint}
                   onResignGame={handleResignGame}
                   hintActive={Boolean(hintMove)}
+                  userRole={state.user?.role === 'admin' ? 'admin' : 'player'}
                 />
               )}
 
@@ -460,6 +463,7 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
         loginError={loginError}
         setLoginError={setLoginError}
         onSubmit={handleAuthSubmit}
+        onGoogleSuccess={handleGoogleSuccess}
       />
 
       <MatchSetupSidebar
