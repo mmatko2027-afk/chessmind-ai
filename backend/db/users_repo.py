@@ -126,7 +126,7 @@ class UsersRepoMixin:
                         """,
                         (
                             username.strip() or existing["username"],
-                            role,
+                            next_role,
                             auth_provider,
                             next_verified,
                             next_avatar,
@@ -153,7 +153,7 @@ class UsersRepoMixin:
                         uid,
                         username.strip(),
                         norm_email,
-                        next_role,
+                        role,
                         auth_provider,
                         1 if email_verified else 0,
                         avatar_url,
