@@ -13,6 +13,8 @@ from .config import FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL
 STARTED_AT = time.time()
 
 _lock = threading.Lock()
+_shutdown_event = threading.Event()
+MAX_SSE_CLIENTS = 20
 _logs: list[dict[str, Any]] = []
 _sse_clients: set[queue.Queue[dict[str, Any]]] = set()
 
@@ -125,6 +127,9 @@ def clear_telemetry_logs() -> None:
 
 
 def register_sse_client() -> queue.Queue[dict[str, Any]]:
+    with _lock:
+        if len(_sse_clients) >= MAX_SSE_CLIENTS:
+            raise RuntimeError("Maximum SSE client count reached.")
     q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=200)
     with _lock:
         _sse_clients.add(q)
@@ -134,3 +139,11 @@ def register_sse_client() -> queue.Queue[dict[str, Any]]:
 def unregister_sse_client(q: queue.Queue[dict[str, Any]]) -> None:
     with _lock:
         _sse_clients.discard(q)
+
+
+def set_shutdown_event() -> None:
+    _shutdown_event.set()
+
+
+def is_shutdown() -> bool:
+    return _shutdown_event.is_set()

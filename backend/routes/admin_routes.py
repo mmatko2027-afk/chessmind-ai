@@ -9,7 +9,15 @@ from typing import Any
 from ..ai_gateway import provider_manager
 from ..config import PRIMARY_ADMIN_EMAIL, PRIMARY_TEXT_MODEL
 from ..database import db
-from ..telemetry import clear_telemetry_logs, get_runtime_metrics, get_telemetry_logs, register_sse_client, unregister_sse_client, update_active_models
+from ..telemetry import (
+    clear_telemetry_logs,
+    get_runtime_metrics,
+    get_telemetry_logs,
+    is_shutdown,
+    register_sse_client,
+    unregister_sse_client,
+    update_active_models,
+)
 
 
 def handle_admin_routes(handler, method: str, path: str, qs: dict[str, list[str]], user: dict[str, Any] | None, req_id: str) -> bool:
@@ -47,18 +55,30 @@ def handle_admin_routes(handler, method: str, path: str, qs: dict[str, list[str]
             handler.send_header("Connection", "keep-alive")
             handler.send_header("X-Request-ID", req_id)
             handler.end_headers()
-            q = register_sse_client()
+            try:
+                q = register_sse_client()
+            except RuntimeError:
+                handler._send_error(
+                    503,
+                    "sse_capacity_exceeded",
+                    "Досягнуто максимальну кількість активних SSE-клієнтів.",
+                    req_id,
+                    retryable=True,
+                )
+                return True
             try:
                 # Send initial heartbeat comment
                 handler.wfile.write(b": connected\n\n")
                 handler.wfile.flush()
-                while True:
+                while not is_shutdown():
                     try:
                         entry = q.get(timeout=15.0)
                         chunk = f"data: {json.dumps(entry, ensure_ascii=False)}\n\n".encode("utf-8")
                         handler.wfile.write(chunk)
                         handler.wfile.flush()
                     except queue.Empty:
+                        if is_shutdown():
+                            break
                         handler.wfile.write(b": ping\n\n")
                         handler.wfile.flush()
             except Exception:

@@ -21,8 +21,10 @@ _login_rate_lock = threading.Lock()
 
 
 def _login_rate_keys(handler, email: str) -> tuple[str, str]:
+    headers = handler._headers_dict()
+    forwarded = (headers.get("x-forwarded-for") or "").split(",")[0].strip()
     client = getattr(handler, "client_address", None)
-    ip = str(client[0]) if client else "unknown"
+    ip = forwarded or (str(client[0]) if client else "unknown")
     normalized_email = email.strip().lower()
 
     return f"ip:{ip}", f"email:{normalized_email}"

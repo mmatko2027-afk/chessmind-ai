@@ -82,6 +82,7 @@ class GameAnalysisService:
             moves=list(moves),
             player_color=player_color,
             initial_fen=initial_fen,
+            force=force,
             request_id=request_id,
         )
         return job
@@ -101,6 +102,7 @@ class GameAnalysisService:
         moves: list[dict[str, Any]],
         player_color: str,
         initial_fen: str,
+        force: bool,
         request_id: str,
     ) -> None:
         job["status"] = "running"
@@ -127,7 +129,7 @@ class GameAnalysisService:
                 best_uci = m.get("bestmove")
                 best_san = None
 
-                if eval_cp is None or cp_loss is None or best_uci is None:
+                if force or eval_cp is None or cp_loss is None or best_uci is None:
                     pre = evaluate_position(board_before.fen(), depth=8, multi_pv=1, request_id=request_id)
                     best_uci = pre.get("bestmove")
                     best_san = board_before.uci_to_san(best_uci) if best_uci else None

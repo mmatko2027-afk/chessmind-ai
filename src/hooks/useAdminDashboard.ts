@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { apiFetch, getAccessToken } from '../utils/authClient';
+import { apiFetch } from '../utils/authClient';
 import type {
   AdminActivitySummary,
   AiRoutingConfig,
@@ -121,24 +121,82 @@ export function useAdminDashboard(
     void refreshAdminTelemetry();
     void refreshAdminData();
 
-    const eventSource = new EventSource('/api/telemetry/stream', { withCredentials: true });
-    eventSource.onopen = () => setSseConnected(true);
-    eventSource.onerror = () => setSseConnected(false);
-    eventSource.onmessage = (event) => {
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+    let controller: AbortController | null = null;
+    let retryCount = 0;
+
+    const connect = async () => {
+      if (disposed) return;
+      controller = new AbortController();
       try {
-        const entry = JSON.parse(event.data) as TelemetryLogEntry;
-        setLogs((previous) => {
-          if (previous.some((log) => log.id === entry.id)) return previous;
-          const next = [...previous, entry];
-          return next.length > 350 ? next.slice(next.length - 350) : next;
+        const response = await apiFetch('/api/telemetry/stream', {
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
         });
-        void refreshAdminTelemetry();
-      } catch {
-        return;
+        if (!response.ok) {
+          setSseConnected(false);
+          if (response.status === 401) return;
+          if (retryCount < 3) {
+            retryCount += 1;
+            reconnectTimer = window.setTimeout(connect, 3000);
+          }
+          return;
+        }
+        if (!response.body) {
+          setSseConnected(false);
+          return;
+        }
+
+        setSseConnected(true);
+        retryCount = 0;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!disposed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split('\n\n');
+          buffer = blocks.pop() || '';
+          for (const block of blocks) {
+            const dataLine = block
+              .split('\n')
+              .find((line) => line.startsWith('data: '));
+            if (!dataLine) continue;
+            try {
+              const entry = JSON.parse(dataLine.slice(6)) as TelemetryLogEntry;
+              setLogs((previous) => {
+                if (previous.some((log) => log.id === entry.id)) return previous;
+                const next = [...previous, entry];
+                return next.length > 350 ? next.slice(next.length - 350) : next;
+              });
+              void refreshAdminTelemetry();
+            } catch {
+              // Ignore malformed SSE entries.
+            }
+          }
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setSseConnected(false);
+        if (!disposed && retryCount < 3) {
+          retryCount += 1;
+          reconnectTimer = window.setTimeout(connect, 3000);
+        }
+      } finally {
+        setSseConnected(false);
       }
     };
 
-    return () => eventSource.close();
+    void connect();
+
+    return () => {
+      disposed = true;
+      controller?.abort();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    };
   }, [user?.is_admin, refreshAdminTelemetry, refreshAdminData]);
 
   const handleClearLogs = useCallback(async () => {

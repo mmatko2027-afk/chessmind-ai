@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import atexit
+from collections import OrderedDict
+from copy import deepcopy
 import json
 import math
 import queue
@@ -21,6 +23,9 @@ from .config import ROOT_DIR
 from .telemetry import emit_telemetry
 
 INFO_LINE_RE = re.compile(r"\bdepth\s+(\d+).*?\bmultipv\s+(\d+).*?\bscore\s+(cp|mate)\s+(-?\d+).*?\bpv\s+(.+)$")
+EVALUATION_CACHE_MAX_SIZE = 256
+_evaluation_cache: OrderedDict[tuple[str, int, int, bool, int | None], dict[str, Any]] = OrderedDict()
+_evaluation_cache_lock = threading.Lock()
 
 
 class LocalStockfishProcess:
@@ -370,8 +375,14 @@ def evaluate_position(
     elo: int | None = None,
     request_id: str = "-",
 ) -> dict[str, Any]:
+    cache_key = (fen, depth, multi_pv, limit_strength, elo)
+    with _evaluation_cache_lock:
+        cached = _evaluation_cache.get(cache_key)
+        if cached is not None:
+            _evaluation_cache.move_to_end(cache_key)
+            return deepcopy(cached)
     try:
-        return local_stockfish.analyze(
+        result = local_stockfish.analyze(
             fen,
             depth=depth,
             multi_pv=multi_pv,
@@ -382,8 +393,15 @@ def evaluate_position(
         emit_telemetry("WARNING", f"Local Stockfish fallback triggered: {exc}", request_id, component="stockfish")
         cloud = _query_lichess_cloud_eval(fen, multi_pv=multi_pv)
         if cloud:
-            return cloud
-        return _heuristic_eval(fen)
+            result = cloud
+        else:
+            result = _heuristic_eval(fen)
+    with _evaluation_cache_lock:
+        _evaluation_cache[cache_key] = deepcopy(result)
+        _evaluation_cache.move_to_end(cache_key)
+        while len(_evaluation_cache) > EVALUATION_CACHE_MAX_SIZE:
+            _evaluation_cache.popitem(last=False)
+    return result
 
 
 def line_cp_for_side(line: dict[str, Any], side: str) -> int:

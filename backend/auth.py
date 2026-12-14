@@ -220,7 +220,7 @@ def verify_csrf_origin(method: str, headers: dict[str, str]) -> bool:
         cand_host = parsed.netloc.lower()
 
         if not host:
-            return True
+            return False
 
         if cand_host == host:
             return True

@@ -31,11 +31,10 @@ const LEVEL_CARDS: Array<{ id: GameLevel; title: string; elo: string; desc: stri
 
 const GAME_MODE_OPTIONS: Array<{ id: GameMode; label: string }> = [
   { id: 'classic', label: 'Класика' },
-  { id: 'blitz', label: 'Бліц (3+2)' },
+  { id: 'blitz', label: 'Бліц (5+3)' },
   { id: 'rapid', label: 'Рапід (10+5)' },
   { id: 'puzzle', label: 'Тактика / Задачі' },
   { id: 'survival', label: 'Виживання (3 життя)' },
-  { id: 'training', label: 'Тренування' },
   { id: 'challenge', label: 'Виклик' },
   { id: 'custom', label: 'Власні правила' },
 ];

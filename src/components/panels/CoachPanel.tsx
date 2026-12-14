@@ -75,6 +75,7 @@ export function CoachPanel({
   userRole,
 }: CoachPanelProps) {
   const [question, setQuestion] = useState('');
+  const sfEval = game?.engine_eval;
 
   const {
     liveConnected,
@@ -89,6 +90,9 @@ export function CoachPanel({
     fen: game?.fen,
     level: game?.level,
     lastMistake: game?.last_player_feedback?.note ?? null,
+    bestmoveSan: sfEval?.bestmove ?? null,
+    evaluation: sfEval?.evaluation ?? null,
+    mate: sfEval?.mate ?? null,
   });
 
   const handleSubmit = async (e: FormEvent) => {
@@ -99,7 +103,6 @@ export function CoachPanel({
     await onAskCoach(trimmed);
   };
 
-  const sfEval = game?.engine_eval;
   const evalNum =
     sfEval?.mate !== null && sfEval?.mate !== undefined
       ? sfEval.mate > 0

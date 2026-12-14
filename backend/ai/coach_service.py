@@ -34,6 +34,8 @@ class ChessOrchestrator:
         question: str,
         mode: str,
         moves: list[dict[str, Any]] | None = None,
+        initial_fen: str | None = None,
+        conversation_history: list[dict[str, str]] | None = None,
         depth: int = 10,
         simulate_error: str = "none",
         request_id: str = "-",
@@ -81,12 +83,24 @@ class ChessOrchestrator:
         last_move_eval = None
 
         if moves:
-            last_m = moves[-1]
-            prev_m = moves[-2] if len(moves) >= 2 else None
+            last_eval_idx = next(
+                (
+                    i
+                    for i in range(len(moves) - 1, -1, -1)
+                    if moves[i].get("quality") is not None
+                ),
+                len(moves) - 1,
+            )
+            last_m = moves[last_eval_idx]
+            prev_m = moves[last_eval_idx - 1] if last_eval_idx > 0 else None
             prev_eval_cp = prev_m.get("eval_cp") if prev_m else None
             best_prev_san = None
             if last_m.get("bestmove"):
-                prev_fen = prev_m.get("fen") if prev_m and prev_m.get("fen") else None
+                prev_fen = (
+                    prev_m.get("fen")
+                    if prev_m and prev_m.get("fen")
+                    else initial_fen
+                )
                 if prev_fen:
                     best_prev_san = ChessBoard(prev_fen).uci_to_san(last_m["bestmove"])
 
@@ -115,6 +129,7 @@ class ChessOrchestrator:
             "move_history": move_history,
             "multipv_lines": multipv_lines,
             "last_move_eval": last_move_eval,
+            "conversation_history": conversation_history or [],
             "simulate_error": simulate_error,
             "legal_moves_san": legal_san_all,
             "legal_moves_uci": legal_uci_all,
@@ -148,6 +163,7 @@ class ChessService:
             question="Дай тактичну або позиційну підказку для поточного ходу і поясни, чому вона сильна.",
             mode="hint",
             moves=game.get("moves", []),
+            initial_fen=game.get("initial_fen"),
             depth=10,
             request_id=request_id,
         )
@@ -222,6 +238,8 @@ class ChessService:
         question: str,
         moves: list[dict[str, Any]],
         user: dict[str, Any],
+        initial_fen: str | None = None,
+        conversation_history: list[dict[str, str]] | None = None,
         auto_fallback: bool = True,
         simulate_error: str = "none",
         request_id: str = "-",
@@ -232,6 +250,8 @@ class ChessService:
             question=question,
             mode="explain",
             moves=moves,
+            initial_fen=initial_fen,
+            conversation_history=conversation_history,
             depth=10,
             simulate_error=simulate_error,
             request_id=request_id,

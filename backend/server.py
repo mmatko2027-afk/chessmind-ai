@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hmac
 import queue
 import re
 import time
@@ -25,11 +26,13 @@ from .auth import (
     verify_csrf_origin,
     verify_password,
 )
+from .chess_core import ChessBoard
 from .config import (
     FALLBACK_TEXT_MODEL,
     GEMINI_STT_MODEL,
     GEMINI_TTS_MODEL,
     GEMINI_VOICE_MODEL,
+    INTERNAL_BRIDGE_SECRET,
     PRIMARY_ADMIN_EMAIL,
     PRIMARY_ADMIN_NAME,
     PRIMARY_TEXT_MODEL,
@@ -51,6 +54,7 @@ from .telemetry import (
     emit_telemetry,
     get_runtime_metrics,
     get_telemetry_logs,
+    set_shutdown_event,
     record_http_metric,
     register_sse_client,
     unregister_sse_client,
@@ -203,6 +207,21 @@ class ChessMindHandler(BaseHTTPRequestHandler):
 
         self.send_response = tracked_send_response  # type: ignore[method-assign]
         try:
+            if path.startswith("/internal/"):
+                provided_secret = headers.get("x-internal-secret", "")
+                if not INTERNAL_BRIDGE_SECRET or not hmac.compare_digest(
+                    provided_secret,
+                    INTERNAL_BRIDGE_SECRET,
+                ):
+                    self._drain_unread_body()
+                    self._send_error(
+                        403,
+                        "forbidden",
+                        "Внутрішній мостовий запит відхилено.",
+                        req_id,
+                    )
+                    return
+
             if not verify_csrf_origin(method, headers):
                 self._drain_unread_body()
                 self._send_error(403, "csrf_rejected", "Запит відхилено перевіркою CSRF Origin.", req_id)
@@ -290,6 +309,57 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/internal/ws/live/context" and method == "GET":
+                if not user:
+                    self._send_error(
+                        401,
+                        "unauthorized",
+                        "Необхідна авторизація для контексту голосового WebSocket.",
+                        req_id,
+                    )
+                    return
+                game_id = (qs.get("game_id") or [None])[0]
+                if not game_id:
+                    self._send_error(
+                        400,
+                        "validation_error",
+                        "game_id обов'язковий.",
+                        req_id,
+                    )
+                    return
+                game = db.get_game(game_id)
+                if not game:
+                    self._send_error(404, "game_not_found", "Партію не знайдено.", req_id)
+                    return
+                if user["role"] != "admin" and game["owner_id"] != user["user_id"]:
+                    self._send_error(403, "forbidden", "Немає доступу до цієї партії.", req_id)
+                    return
+
+                engine_eval = game.get("engine_eval") or {}
+                bestmove_uci = str(engine_eval.get("bestmove") or "").strip()
+                bestmove_san = None
+                if bestmove_uci:
+                    try:
+                        bestmove_san = ChessBoard(game["fen"]).uci_to_san(bestmove_uci)
+                    except (KeyError, ValueError):
+                        bestmove_san = None
+                feedback = game.get("last_player_feedback") or {}
+                self._send_json(
+                    200,
+                    {
+                        "context": {
+                            "fen": game["fen"],
+                            "level": game["level"],
+                            "last_mistake": feedback.get("note"),
+                            "bestmove_san": bestmove_san,
+                            "evaluation": engine_eval.get("evaluation"),
+                            "mate": engine_eval.get("mate"),
+                        }
+                    },
+                    request_id=req_id,
+                )
+                return
+
             if path == "/internal/ws/live/usage" and method == "POST":
                 if not user:
                     self._send_error(
@@ -308,6 +378,19 @@ class ChessMindHandler(BaseHTTPRequestHandler):
 
                 duration_ms = max(0, int(body.get("duration_ms") or 0))
                 total_tokens = input_tokens + output_tokens
+
+                available, quota_message = ai_gateway.ensure_quota_available(
+                    user["user_id"],
+                    allow_fallback=False,
+                )
+                if not available:
+                    self._send_error(
+                        429,
+                        "budget_exceeded",
+                        quota_message or "Вичерпано ліміт AI-запитів.",
+                        req_id,
+                    )
+                    return
 
                 db.record_ai_usage(
                     {
@@ -461,6 +544,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        set_shutdown_event()
         server.server_close()
 
 

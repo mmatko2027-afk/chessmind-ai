@@ -27,15 +27,24 @@ PAWN_MOVE_RE = re.compile(r"^[a-h][1-8][+#]?$")
 def is_unverified_move(
     move: str,
     allowed_san: set[str],
+    context: str = "",
 ) -> bool:
     normalized = _normalize_move(move).rstrip("+#")
 
     if normalized in allowed_san:
         return False
 
-    # Plain square coordinates are ambiguous without chess context.
+    # Plain square coordinates are ambiguous unless the surrounding text
+    # clearly presents one as a move to play.
     if PAWN_MOVE_RE.fullmatch(move):
-        return False
+        move_context = re.escape(move)
+        return bool(
+            re.search(
+                rf"(?:зіграйте|хід|хідом|можна\s+зіграти)\s+{move_context}",
+                context,
+                re.IGNORECASE,
+            )
+        )
 
     return True
 def _normalize_move(move: str) -> str:
@@ -81,17 +90,26 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
             allowed_san.add(_normalize_move(str(move)).rstrip("+#"))
 
     answer_text = str(res.get("answer") or "")
-    mentioned_moves = SAN_MENTION_RE.findall(
-        answer_text + " " + suggestion_text
-    )
+    combined_text = answer_text + " " + suggestion_text
+    mentioned_moves = [
+        match.group(0)
+        for match in SAN_MENTION_RE.finditer(combined_text)
+    ]
 
     unverified_moves = []
 
     for move in mentioned_moves:
         normalized = _normalize_move(move).rstrip("+#")
 
+        match = SAN_MENTION_RE.search(combined_text, max(0, combined_text.find(move)))
+        context_start = max(0, (match.start() if match else 0) - 24)
+        context_end = (match.end() if match else len(combined_text)) + 24
         if (
-            is_unverified_move(move, allowed_san)
+            is_unverified_move(
+                move,
+                allowed_san,
+                combined_text[context_start:context_end],
+            )
             and normalized not in unverified_moves
         ):
             unverified_moves.append(normalized)
@@ -117,7 +135,9 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
     answer_out = str(res.get("answer") or "")
     if unverified_moves and (selected_move or best_legal_move):
         answer_out = (
-            f"{answer_out} (Примітка: орієнтуйтеся на перевірений легальний хід "
+            f"{answer_out} (Увага: згадані ходи "
+            f"{', '.join(unverified_moves)} не підтверджені в цій позиції. "
+            f"Перефразуйте відповідь або вкажіть перевірений легальний хід "
             f"{selected_move or best_legal_move}.)"
         ).strip()
 

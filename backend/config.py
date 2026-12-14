@@ -13,14 +13,15 @@ DB_PATH = Path(os.environ.get("CHESSMIND_DB_PATH") or (DATA_DIR / "chessmind.db"
 
 PYTHON_BACKEND_HOST = "127.0.0.1"
 PYTHON_BACKEND_PORT = int(os.environ.get("PYTHON_BACKEND_PORT", "8001"))
+INTERNAL_BRIDGE_SECRET = os.environ.get("INTERNAL_BRIDGE_SECRET", "").strip()
 
 PRIMARY_TEXT_MODEL = (
     os.environ.get("GEMINI_PRIMARY_MODEL", "")
     or os.environ.get("GEMINI_MODEL", "")
-).strip() or "gemini-3.8-flash"
+).strip() or "gemini-3.1-flash-lite"
 FALLBACK_TEXT_MODEL = (
-    os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
-    or "gemini-3.5-flash-lite"
+    os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-4-neon").strip()
+    or "gemini-4-neon"
 )
 SECONDARY_TEXT_MODEL = os.environ.get("GEMINI_SECONDARY_MODEL", "").strip()
 GEMINI_VOICE_MODEL = (
@@ -89,6 +90,8 @@ MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
     "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
     "gemini-4-neon": {"input": 3.00, "output": 15.00},
     "gemini-4-live": {"input": 0.50, "output": 2.00},
+    "gemini-3.8-flash": {"input": 0.25, "output": 1.50},
+    "gemini-3.5-flash-lite": {"input": 0.25, "output": 1.50},
     "gemini-3.5-transcribe": {"input": 0.10, "output": 0.40},
     "gemini-3.8-flash-lite-tts": {"input": 0.10, "output": 0.40},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},

@@ -7,6 +7,7 @@ from ..database import db
 MAX_QUESTION_CHARS = 1000
 MAX_SPEAK_CHARS = 1500
 MAX_AUDIO_B64_CHARS = 2_000_000
+MAX_HISTORY_PAIRS = 3
 
 def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]], user: dict[str, Any] | None, req_id: str) -> bool:
     if path == "/api/coach/hint" and method == "POST":
@@ -58,12 +59,25 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
             fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
         level = g["level"] if g else str(user.get("recommended_level") or "intermediate")
         moves = g.get("moves", []) if g else []
+        history = body.get("conversation_history") or []
+        if not isinstance(history, list):
+            history = []
+        history = [
+            {
+                "role": str(item.get("role") or "user"),
+                "text": str(item.get("text") or "")[:1000],
+            }
+            for item in history[-MAX_HISTORY_PAIRS * 2 :]
+            if isinstance(item, dict) and item.get("text")
+        ]
         try:
             res = chess_service.explain_position(
                 fen=fen,
                 level=level,
                 question=question,
                 moves=moves,
+                initial_fen=g.get("initial_fen") if g else None,
+                conversation_history=history,
                 user=user,
                 auto_fallback=auto_fb,
                 simulate_error=sim_err,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import threading
 import uuid
 from typing import Any
 from datetime import datetime, timezone
@@ -10,6 +11,18 @@ from .chess_core import ChessBoard, START_FEN
 from .database import compute_xp_level, db, default_daily_challenge
 from .stockfish_engine import compute_engine_reply, evaluate_player_move, evaluate_position
 from .telemetry import emit_telemetry, utc_now_iso, utc_today_key
+
+_game_locks: dict[str, threading.Lock] = {}
+_game_locks_guard = threading.Lock()
+
+
+def _get_game_lock(game_id: str) -> threading.Lock:
+    with _game_locks_guard:
+        lock = _game_locks.get(game_id)
+        if lock is None:
+            lock = threading.Lock()
+            _game_locks[game_id] = lock
+        return lock
 
 PUZZLE_BANK = [
     {
@@ -403,6 +416,16 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
 
 
 def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request_id: str) -> dict[str, Any]:
+    with _get_game_lock(game["game_id"]):
+        return _apply_player_move_unlocked(game, uci_move, user_id, request_id)
+
+
+def _apply_player_move_unlocked(
+    game: dict[str, Any],
+    uci_move: str,
+    user_id: str,
+    request_id: str,
+) -> dict[str, Any]:
     if game.get("status") != "active":
         raise ValueError("Партія вже завершена.")
 
@@ -579,6 +602,11 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
 
 
 def resign_game(game: dict[str, Any], user_id: str, request_id: str) -> dict[str, Any]:
+    with _get_game_lock(game["game_id"]):
+        return _resign_game_unlocked(game, user_id, request_id)
+
+
+def _resign_game_unlocked(game: dict[str, Any], user_id: str, request_id: str) -> dict[str, Any]:
     if game.get("status") != "active":
         return serialize_game(game)
     if _sync_clocks_elapsed(game):

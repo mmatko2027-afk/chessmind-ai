@@ -87,11 +87,27 @@ def build_coach_user_prompt(ctx: dict[str, Any]) -> str:
     if ctx.get("last_move_eval") and ctx["last_move_eval"].get("san"):
         lm = ctx["last_move_eval"]
         best_rec = lm.get("bestmove_san") or lm.get("bestmove_uci")
-        parts.append(
-            f"Останній хід ({lm.get('color')}): {lm['san']}, якість={lm.get('quality')}, "
-            f"оцінка до={lm.get('prev_eval_cp')} cp, оцінка після={lm.get('eval_cp')} cp, "
-            f"втрата={lm.get('cp_loss')} cp, рекомендація рушія була={best_rec}."
-        )
+        details = [f"Останній хід ({lm.get('color')}): {lm['san']}"]
+        for label, key, suffix in (
+            ("якість", "quality", ""),
+            ("оцінка до", "prev_eval_cp", " cp"),
+            ("оцінка після", "eval_cp", " cp"),
+            ("втрата", "cp_loss", " cp"),
+        ):
+            value = lm.get(key)
+            if value is not None:
+                details.append(f"{label}={value}{suffix}")
+        if best_rec:
+            details.append(f"рекомендація рушія була={best_rec}")
+        parts.append(", ".join(details) + ".")
+    if ctx.get("conversation_history"):
+        history_lines = [
+            f"{item.get('role', 'user')}: {item.get('text', '')}"
+            for item in ctx["conversation_history"]
+            if item.get("text")
+        ]
+        if history_lines:
+            parts.append("Попередній короткий діалог:\n" + "\n".join(history_lines))
     parts.append(
         "Поясни позицію по суті запитання, спираючись на ці варіанти (загрози, відповідь суперника, порівняння). "
         "У suggested_move обери один доцільний легальний SAN-хід із переліку."

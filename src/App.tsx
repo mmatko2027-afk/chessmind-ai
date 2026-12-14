@@ -56,6 +56,7 @@ export default function App() {
   const [coachError, setCoachError] = useState<ErrorResponse | null>(null);
   const [coachLoading, setCoachLoading] = useState(false);
   const [autoFallback, setAutoFallback] = useState(true);
+  const coachHistoryRef = useRef<Array<{ role: string; text: string }>>([]);
 
   // History state
   const [history, setHistory] = useState<GameHistoryItem[]>([]);
@@ -453,11 +454,18 @@ export default function App() {
             question,
             position: game?.fen ?? 'current',
             auto_fallback: autoFallback,
+            conversation_history: coachHistoryRef.current,
           }),
         });
         const data = await res.json();
         if (res.ok) {
-          setCoachResponse(data as CoachResponse);
+          const response = data as CoachResponse;
+          setCoachResponse(response);
+          coachHistoryRef.current = [
+            ...coachHistoryRef.current,
+            { role: 'user', text: question },
+            { role: 'assistant', text: response.answer || '' },
+          ].slice(-6);
           refreshAdminTelemetry();
           return data as CoachResponse;
         } else {

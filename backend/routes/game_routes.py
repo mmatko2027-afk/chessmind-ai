@@ -164,8 +164,11 @@ def handle_game_routes(handler, method: str, path: str, qs: dict[str, list[str]]
             force=force,
             request_id=req_id,
         )
-        completed = game_analysis_service.wait_for_analysis(gid)
-        handler._send_json(200, completed or job, request_id=req_id)
+        if method == "POST":
+            handler._send_json(202, job, request_id=req_id)
+        else:
+            completed = game_analysis_service.wait_for_analysis(gid)
+            handler._send_json(200, completed or job, request_id=req_id)
         return True
     m_game_pdf = re.fullmatch(r"/api/games/([^/]+)/export/pdf", path)
     if m_game_pdf and method == "GET":
