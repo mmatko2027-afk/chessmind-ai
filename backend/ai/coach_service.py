@@ -9,7 +9,22 @@ from .gateway import ai_gateway
 from .speech import speak_text as speech_speak_text
 from .speech import transcribe_audio as speech_transcribe_audio
 
+def _pv_uci_to_san(
+    board: ChessBoard,
+    pv_uci: list[str],
+    max_plies: int = 6
+) -> list[str]:
+    probe = board.clone()
+    out: list[str] = []
 
+    for u in pv_uci[:max_plies]:
+        try:
+            _, san = probe.push_uci(u)
+            out.append(san)
+        except Exception:
+            break
+
+    return out
 class ChessOrchestrator:
     def prepare_context(
         self,
@@ -25,7 +40,7 @@ class ChessOrchestrator:
 
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         board = ChessBoard(fen)
-        eval_snap = evaluate_position(fen, depth=depth, multi_pv=1, request_id=request_id)
+        eval_snap = evaluate_position(fen, depth=depth, multi_pv=3, request_id=request_id)
         best_uci = eval_snap.get("bestmove")
         best_san = board.uci_to_san(best_uci) if best_uci else None
         eval_cp = int(round(eval_snap["evaluation"] * 100)) if eval_snap.get("evaluation") is not None else None
@@ -41,9 +56,42 @@ class ChessOrchestrator:
             for m in all_legal
         ]
 
-        legal_sample = legal_san_all[:10]
         # Зберігаємо останні 12 ходів у SAN або UCI форматі для контексту підказки.
         move_history = [str(m.get("san") or m.get("uci")) for m in (moves or [])[-12:]]
+        # Перетворюємо три найкращі варіанти Stockfish із UCI у SAN.
+        multipv_lines: list[dict[str, Any]] = []
+
+        for ln in (eval_snap.get("lines") or [])[:3]:
+            pv_san = _pv_uci_to_san(
+                board,
+                ln.get("pv") or [],
+                max_plies=6
+            )
+
+            if pv_san:
+                multipv_lines.append({
+                    "rank": ln.get("multipv"),
+                    "move_san": pv_san[0],
+                    "cp": ln.get("cp"),
+                    "mate": ln.get("mate"),
+                    "pv_san": pv_san,
+                })
+
+        # Формуємо інформацію про останній хід гравця.
+        last_move_eval = None
+
+        if moves:
+            last_m = moves[-1]
+
+            last_move_eval = {
+                "san": last_m.get("san"),
+                "color": last_m.get("color"),
+                "quality": last_m.get("quality"),
+                "cp_loss": last_m.get("cp_loss"),
+                "bestmove_uci": last_m.get("bestmove"),
+                "eval_cp": last_m.get("eval_cp"),
+                "note": last_m.get("mistake_note"),
+            }
 
         ctx = {
             "fen": fen,
@@ -56,7 +104,8 @@ class ChessOrchestrator:
             "eval_cp": eval_cp,
             "mate": eval_snap.get("mate"),
             "move_history": move_history,
-            "legal_sample": legal_sample,
+            "multipv_lines": multipv_lines,
+            "last_move_eval": last_move_eval,
             "simulate_error": simulate_error,
             "legal_moves_san": legal_san_all,
             "legal_moves_uci": legal_uci_all,

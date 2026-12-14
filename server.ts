@@ -20,7 +20,7 @@ const GEMINI_VOICE_MODEL =
   process.env.GEMINI_LIVE_MODEL?.trim() ||
   process.env.GEMINI_VOICE_MODEL?.trim() ||
   'gemini-4-live';
-
+const MAX_LIVE_SESSION_MS = 180_000;
 let pythonProc: ChildProcess | null = null;
 let shuttingDown = false;
 
@@ -285,9 +285,25 @@ async function startServer() {
   liveWss.on('connection', async (clientWs: WebSocket, req: http.IncomingMessage) => {
     const { headers } = extractWsAuthHeaders(req);
     try {
-      const authRes = await callPythonJson<{ user?: { username?: string } }>('GET', '/internal/ws/auth', headers);
+      const authRes = await callPythonJson<{ user?: { username?: string }; error?: { message?: string } }>(
+        'GET',
+        '/internal/ws/live/auth',
+        headers,
+      );
+
       if (authRes.status !== 200 || !authRes.data.user) {
-        clientWs.send(JSON.stringify({ type: 'error', message: 'Необхідна авторизація для голосового тренера.' }));
+        const message =
+          authRes.status === 429
+            ? authRes.data.error?.message || 'Вичерпано ліміт голосового AI.'
+            : 'Необхідна авторизація для голосового тренера.';
+
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            code: authRes.status === 429 ? 'budget_exceeded' : 'unauthorized',
+            message,
+          }),
+        );
         clientWs.close();
         return;
       }
@@ -321,6 +337,14 @@ async function startServer() {
     type LiveSessionType = Awaited<ReturnType<typeof aiClient.live.connect>>;
     let liveSession: LiveSessionType | null = null;
 
+    let sessionStartedAt = 0;
+    let sessionUsage: {
+      promptTokenCount?: number;
+      candidatesTokenCount?: number;
+    } | null = null;
+
+    let sessionTimer: ReturnType<typeof setTimeout> | null = null;
+
     try {
       liveSession = await aiClient.live.connect({
         model: GEMINI_VOICE_MODEL,
@@ -333,7 +357,15 @@ async function startServer() {
         },
         callbacks: {
           onmessage: (message: LiveServerMessage) => {
-            if (clientWs.readyState !== clientWs.OPEN) return;
+          if (clientWs.readyState !== clientWs.OPEN) return;
+
+
+          if (message.usageMetadata) {
+            sessionUsage = {
+              promptTokenCount: message.usageMetadata.promptTokenCount,
+              candidatesTokenCount: message.usageMetadata.candidatesTokenCount,
+            };
+          }
             const content = message.serverContent;
             if (content?.inputTranscription?.text) {
               clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
@@ -361,6 +393,33 @@ async function startServer() {
           },
         },
       });
+      
+      
+
+      sessionStartedAt = Date.now();
+
+      sessionTimer = setTimeout(() => {
+        if (clientWs.readyState === clientWs.OPEN) {
+          clientWs.send(
+            JSON.stringify({
+              type: 'error',
+              code: 'session_timeout',
+              message: 'Досягнуто максимальну тривалість голосової сесії (3 хвилини).',
+            }),
+          );
+        }
+
+        try {
+          liveSession?.close();
+        } catch {
+          // Ignore close errors
+        }
+
+        if (clientWs.readyState === clientWs.OPEN) {
+          clientWs.close(1000, 'Live session time limit reached');
+        }
+      }, MAX_LIVE_SESSION_MS);
+
       clientWs.send(JSON.stringify({ type: 'ready', model: GEMINI_VOICE_MODEL }));
     } catch (err) {
       clientWs.send(
@@ -398,13 +457,36 @@ async function startServer() {
       }
     });
 
-    clientWs.on('close', () => {
-      try {
-        liveSession?.close();
-      } catch {
-        // Ignore close errors
-      }
-    });
+    clientWs.on('close', async () => {
+        if (sessionTimer) {
+          clearTimeout(sessionTimer);
+          sessionTimer = null;
+        }
+
+        try {
+          liveSession?.close();
+        } catch {
+          // Ignore close errors
+        }
+
+        const durationMs = sessionStartedAt
+          ? Date.now() - sessionStartedAt
+          : 0;
+
+        try {
+          await callPythonJson(
+            'POST',
+            '/internal/ws/live/usage',
+            headers,
+            {
+              usageMetadata: sessionUsage,
+              duration_ms: durationMs,
+            },
+          );
+        } catch (error) {
+          console.error('[live] Failed to report session usage:', error);
+        }
+      });
   });
 
   server.on('upgrade', (request, socket, head) => {

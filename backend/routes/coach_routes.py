@@ -4,7 +4,7 @@ from typing import Any
 
 from ..ai_gateway import ProviderError, chess_service
 from ..database import db
-
+MAX_QUESTION_CHARS = 1000
 
 def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]], user: dict[str, Any] | None, req_id: str) -> bool:
     if path == "/api/coach/hint" and method == "POST":
@@ -30,12 +30,23 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
         if not question:
             handler._send_error(422, "validation_error", "Введіть запитання для тренера.", req_id)
             return True
+        
+        if len(question) > MAX_QUESTION_CHARS:
+                handler._send_error(
+                    422,
+                    "validation_error",
+                    f"Запитання занадто довге (максимум {MAX_QUESTION_CHARS} символів).",
+                    req_id
+                )
+                return True
         auto_fb = bool(body.get("auto_fallback", True))
         sim_err = str(body.get("simulate_error") or "none")
         g = db.get_game(gid) if gid else None
+        
         if g and user["role"] != "admin" and g["owner_id"] != user["user_id"]:
             handler._send_error(403, "forbidden", "Доступ до чужої партії заборонено.", req_id)
             return True
+        
         fen = g["fen"] if g else str(body.get("position") or "")
         if not fen or fen == "current":
             fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -77,7 +88,10 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
         if not text:
             handler._send_error(422, "validation_error", "Потрібно передати text.", req_id)
             return True
-        res = chess_service.speak_text(text=text, user=user, request_id=req_id)
-        handler._send_json(200, res, request_id=req_id)
+        try:
+            res = chess_service.speak_text(text=text, user=user, request_id=req_id)
+            handler._send_json(200, res, request_id=req_id)
+        except ProviderError as pe:
+            handler._send_error(pe.status_code, pe.kind, pe.message, req_id, retryable=pe.retryable)
         return True
     return False

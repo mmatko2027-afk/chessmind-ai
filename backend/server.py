@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from typing import Any
 
-from .ai_gateway import ProviderError, chess_service, provider_manager
+from .ai_gateway import ProviderError, ai_gateway, chess_service, provider_manager
 from .analysis_service import game_analysis_service, player_stats_service
 from .auth import (
     authenticate_request,
@@ -36,6 +36,7 @@ from .config import (
     PYTHON_BACKEND_HOST,
     PYTHON_BACKEND_PORT,
     REFRESH_COOKIE_NAME,
+    compute_token_cost,
     get_gemini_api_key,
 )
 from .database import db
@@ -255,6 +256,90 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                     self._send_json(200, {"user": user, "game": serialize_game(game)}, request_id=req_id)
                 else:
                     self._send_json(200, {"user": user}, request_id=req_id)
+                return
+
+            if path == "/internal/ws/live/auth" and method == "GET":
+                if not user:
+                    self._send_error(
+                        401,
+                        "unauthorized",
+                        "Необхідна авторизація голосового WebSocket.",
+                        req_id,
+                    )
+                    return
+
+                available, message = ai_gateway.ensure_quota_available(
+                    user["user_id"],
+                    allow_fallback=False,
+                )
+
+                if not available:
+                    self._send_error(
+                        429,
+                        "budget_exceeded",
+                        message or "Вичерпано ліміт AI-запитів.",
+                        req_id,
+                    )
+                    return
+
+                self._send_json(
+                    200,
+                    {"user": user},
+                    request_id=req_id,
+                )
+                return
+
+            if path == "/internal/ws/live/usage" and method == "POST":
+                if not user:
+                    self._send_error(
+                        401,
+                        "unauthorized",
+                        "Необхідна авторизація для запису використання голосового AI.",
+                        req_id,
+                    )
+                    return
+
+                body = self._read_json()
+                usage = body.get("usageMetadata") or {}
+
+                input_tokens = int(usage.get("promptTokenCount") or 0)
+                output_tokens = int(usage.get("candidatesTokenCount") or 0)
+
+                duration_ms = max(0, int(body.get("duration_ms") or 0))
+                total_tokens = input_tokens + output_tokens
+
+                db.record_ai_usage(
+                    {
+                        "user_id": user["user_id"],
+                        "user_email": user["email"],
+                        "username": user["username"],
+                        "provider": "gemini",
+                        "model": GEMINI_VOICE_MODEL,
+                        "task_type": "voice",
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "total_tokens": total_tokens,
+                        "cost": compute_token_cost(
+                            GEMINI_VOICE_MODEL,
+                            input_tokens,
+                            output_tokens,
+                        ),
+                        "latency_ms": duration_ms,
+                        "success": True,
+                        "request_id": req_id,
+                    }
+                )
+
+                self._send_json(
+                    200,
+                    {
+                        "success": True,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "duration_ms": duration_ms,
+                    },
+                    request_id=req_id,
+                )
                 return
 
             m_ws_move = re.fullmatch(r"/internal/ws/games/([^/]+)/move", path)

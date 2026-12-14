@@ -5,7 +5,7 @@ import time
 import urllib.error
 import urllib.request
 from typing import Any
-
+from .gateway import ai_gateway
 from ..config import GEMINI_STT_MODEL, GEMINI_TTS_MODEL, get_gemini_api_key, compute_token_cost
 from ..database import db
 from .errors import ProviderError
@@ -39,6 +39,15 @@ def _post_gemini(model: str, body: dict[str, Any], api_key: str) -> dict[str, An
 def transcribe_audio(
     *, audio_base64: str, mime_type: str, user: dict[str, Any], request_id: str
 ) -> dict[str, Any]:
+
+    available, msg = ai_gateway.ensure_quota_available(
+        user["user_id"],
+        allow_fallback=False,
+    )
+
+    if not available:
+        raise ProviderError("budget_exceeded", msg or "AI-квоту вичерпано.", 429, False)
+
     t0 = time.monotonic()
     api_key = get_gemini_api_key()
     if not api_key:
@@ -62,8 +71,9 @@ def transcribe_audio(
     parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
     text = "".join(str(part.get("text") or "") for part in parts).strip()
     latency_ms = int((time.monotonic() - t0) * 1000)
-    input_tokens = 120
-    output_tokens = max(10, len(text) // 4)
+    usage = data.get("usageMetadata") or {}
+    input_tokens = int(usage.get("promptTokenCount") or 0)
+    output_tokens = int(usage.get("candidatesTokenCount") or 0)
     db.record_ai_usage(
         {
             "user_id": user["user_id"],
@@ -91,6 +101,15 @@ def transcribe_audio(
 
 
 def speak_text(*, text: str, user: dict[str, Any], request_id: str) -> dict[str, Any]:
+
+    available, msg = ai_gateway.ensure_quota_available(
+        user["user_id"],
+        allow_fallback=False,
+    )
+
+    if not available:
+        raise ProviderError("budget_exceeded", msg or "AI-квоту вичерпано.", 429, False)
+
     t0 = time.monotonic()
     api_key = get_gemini_api_key()
     if not api_key:
@@ -113,10 +132,40 @@ def speak_text(*, text: str, user: dict[str, Any], request_id: str) -> dict[str,
         },
         api_key,
     )
+    usage = data.get("usageMetadata") or {}
+    input_tokens = int(usage.get("promptTokenCount") or 0)
+    output_tokens = int(usage.get("candidatesTokenCount") or 0)
+
     parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
+
     for part in parts:
         inline = part.get("inlineData")
+
         if inline and inline.get("data"):
+            latency_ms = int((time.monotonic() - t0) * 1000)
+
+            db.record_ai_usage(
+                {
+                    "user_id": user["user_id"],
+                    "user_email": user["email"],
+                    "username": user["username"],
+                    "provider": "gemini",
+                    "model": GEMINI_TTS_MODEL,
+                    "task_type": "tts",
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": input_tokens + output_tokens,
+                    "cost": compute_token_cost(
+                        GEMINI_TTS_MODEL,
+                        input_tokens,
+                        output_tokens,
+                    ),
+                    "latency_ms": latency_ms,
+                    "success": True,
+                    "request_id": request_id,
+                }
+            )
+
             return {
                 "audio_base64": inline["data"],
                 "mime_type": inline.get("mimeType") or "audio/wav",
@@ -125,7 +174,7 @@ def speak_text(*, text: str, user: dict[str, Any], request_id: str) -> dict[str,
                 "request_id": request_id,
                 "provider": "gemini",
                 "model": GEMINI_TTS_MODEL,
-                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "latency_ms": latency_ms,
             }
 
     raise ProviderError("invalid_response", "Gemini TTS не повернув аудіодані.", 502, True)

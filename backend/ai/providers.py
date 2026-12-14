@@ -1,25 +1,26 @@
-from __future__ import annotations
-
 import json
+import re
+import time
+import threading
+from typing import Any
 import urllib.error
 import urllib.request
-from typing import Any
-
-from ..config import (
-    PRIMARY_TEXT_MODEL,
-    get_anthropic_api_key,
-    get_gemini_api_key,
-    get_openai_api_key,
-)
-from .circuit_breaker import CircuitBreakerRegistry
-from .errors import ProviderError
-from .prompts import (
+import backend
+from backend.ai.circuit_breaker import CircuitBreakerRegistry
+from backend.ai.prompts import (
     COACH_RESPONSE_SCHEMA,
     build_coach_system_instruction,
     build_coach_user_prompt,
     parse_structured_coach_json,
 )
-
+from backend.config import (
+    PRIMARY_TEXT_MODEL,
+    get_gemini_api_key,
+    get_openai_api_key,
+    get_anthropic_api_key,
+)
+from backend.database import db
+from backend.ai.errors import ProviderError
 
 class AIProviderManager:
     def __init__(self) -> None:
@@ -63,9 +64,11 @@ class AIProviderManager:
             "systemInstruction": {"parts": [{"text": build_coach_system_instruction(ctx["level"], ctx["mode"])}]},
             "contents": [{"role": "user", "parts": [{"text": build_coach_user_prompt(ctx)}]}],
             "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseSchema": COACH_RESPONSE_SCHEMA,
-            },
+            "responseMimeType": "application/json",
+            "responseSchema": COACH_RESPONSE_SCHEMA,
+            "temperature": 0.3,
+            "maxOutputTokens": 600,
+        },
         }
         req = urllib.request.Request(
             url,
@@ -97,9 +100,10 @@ class AIProviderManager:
         raw_text = "".join(str(p.get("text") or "") for p in parts)
         parsed = parse_structured_coach_json(raw_text)
         usage = data.get("usageMetadata") or {}
-        in_tok = int(usage.get("promptTokenCount") or max(120, len(build_coach_user_prompt(ctx)) // 4))
-        out_tok = int(usage.get("candidatesTokenCount") or max(60, len(raw_text) // 4))
-        return {**parsed, "input_tokens": in_tok, "output_tokens": out_tok}
+        has_usage = usage.get("promptTokenCount") is not None and usage.get("candidatesTokenCount") is not None
+        in_tok = int(usage.get("promptTokenCount") or 0)
+        out_tok = int(usage.get("candidatesTokenCount") or 0)
+        return {**parsed, "input_tokens": in_tok, "output_tokens": out_tok, "tokens_reported": has_usage}
 
     def _call_openai(self, model: str, ctx: dict[str, Any], timeout_s: float) -> dict[str, Any]:
         api_key = get_openai_api_key()
@@ -108,6 +112,8 @@ class AIProviderManager:
         body = {
             "model": model,
             "response_format": {"type": "json_object"},
+            "temperature": 0.3,
+            "max_tokens": 600,
             "messages": [
                 {"role": "system", "content": build_coach_system_instruction(ctx["level"], ctx["mode"])},
                 {"role": "user", "content": build_coach_user_prompt(ctx)},
@@ -130,11 +136,21 @@ class AIProviderManager:
             raise ProviderError("provider_unavailable", f"OpenAI error: {exc}", 503, True)
         raw_text = data["choices"][0]["message"]["content"]
         parsed = parse_structured_coach_json(raw_text)
+        
         usage = data.get("usage") or {}
+        has_usage = (
+            usage.get("prompt_tokens") is not None
+            and usage.get("completion_tokens") is not None
+        )
+
+        in_tok = int(usage.get("prompt_tokens") or 0)
+        out_tok = int(usage.get("completion_tokens") or 0)
+
         return {
             **parsed,
-            "input_tokens": int(usage.get("prompt_tokens") or 180),
-            "output_tokens": int(usage.get("completion_tokens") or 90),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "tokens_reported": has_usage,
         }
 
     def _call_anthropic(self, model: str, ctx: dict[str, Any], timeout_s: float) -> dict[str, Any]:
@@ -144,6 +160,7 @@ class AIProviderManager:
         body = {
             "model": model,
             "max_tokens": 500,
+            "temperature": 0.3,
             "system": build_coach_system_instruction(ctx["level"], ctx["mode"]),
             "messages": [{"role": "user", "content": build_coach_user_prompt(ctx)}],
         }
@@ -169,10 +186,20 @@ class AIProviderManager:
         raw_text = "".join(str(b.get("text") or "") for b in (data.get("content") or []))
         parsed = parse_structured_coach_json(raw_text)
         usage = data.get("usage") or {}
+
+        has_usage = (
+            usage.get("input_tokens") is not None
+            and usage.get("output_tokens") is not None
+        )
+
+        in_tok = int(usage.get("input_tokens") or 0)
+        out_tok = int(usage.get("output_tokens") or 0)
+
         return {
             **parsed,
-            "input_tokens": int(usage.get("input_tokens") or 180),
-            "output_tokens": int(usage.get("output_tokens") or 90),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "tokens_reported": has_usage,
         }
 
     def _call_mock(self, ctx: dict[str, Any]) -> dict[str, Any]:
@@ -194,7 +221,6 @@ class AIProviderManager:
         return {
             "answer": answer,
             "suggestion": suggestion,
-            "suggested_move": best_san,
             "has_enough_data": True,
             "missing_information": [],
             "input_tokens": 0,

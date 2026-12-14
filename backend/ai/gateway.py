@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -9,7 +10,9 @@ from ..telemetry import update_active_models
 from .errors import ProviderError
 from .prompts import PROMPT_VERSION
 from .providers import provider_manager
-
+SAN_MENTION_RE = re.compile(
+    r"\b(?:O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?)\b"
+)
 
 def _normalize_move(move: str) -> str:
     return move.strip().replace("0-0-0", "O-O-O").replace("0-0", "O-O")
@@ -44,6 +47,28 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
     selected_move = _canonical_legal_move(str(res.get("suggested_move") or ""), legal_san, legal_uci)
     suggestion_text = str(res.get("suggestion") or "").strip()
 
+    allowed_san = {
+        _normalize_move(str(move)).rstrip("+#")
+        for move in legal_san
+    }
+
+    for line in ctx.get("multipv_lines") or []:
+        for move in line.get("pv_san") or []:
+            allowed_san.add(_normalize_move(str(move)).rstrip("+#"))
+
+    answer_text = str(res.get("answer") or "")
+    mentioned_moves = SAN_MENTION_RE.findall(
+        answer_text + " " + suggestion_text
+    )
+
+    unverified_moves = []
+
+    for move in mentioned_moves:
+        normalized = _normalize_move(move).rstrip("+#")
+
+        if normalized not in allowed_san and normalized not in unverified_moves:
+            unverified_moves.append(normalized)
+
     if selected_move is None:
         suggestion_valid = False
         if best_legal_move:
@@ -68,8 +93,36 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
         "suggested_move": selected_move or str(res.get("suggested_move") or "").strip(),
         "suggestion_valid": suggestion_valid,
         "matches_stockfish": matches_stockfish,
+        "answer_moves_valid": len(unverified_moves) == 0,
+        "unverified_moves": unverified_moves,
     }
 class AIGateway:
+    
+    def ensure_quota_available(
+        self,
+        user_id: str,
+        allow_fallback: bool = False,
+    ) -> tuple[bool, str | None]:
+        quotas = db.get_quotas()
+        q_status = db.get_quota_status()
+
+        daily_exhausted = (
+            q_status["daily_requests_remaining"] <= 0
+            or q_status["daily_budget_remaining"] <= 0
+        )
+
+        monthly_exhausted = (
+            q_status["monthly_requests_remaining"] <= 0
+            or q_status["monthly_budget_remaining"] <= 0
+        )
+
+        if daily_exhausted:
+            return False, "Досягнуто денний глобальний ліміт AI-запитів або бюджету."
+
+        if monthly_exhausted:
+            return False, "Досягнуто місячний глобальний ліміт AI-запитів або бюджету."
+
+        return True, None
 
     def generate_coach_response(
         self,
@@ -215,6 +268,8 @@ class AIGateway:
                         "prompt_version": PROMPT_VERSION,
                         "suggestion_valid": res["suggestion_valid"],
                         "matches_stockfish": res["matches_stockfish"],
+                        "answer_moves_valid": res["answer_moves_valid"],
+                        "unverified_moves": res["unverified_moves"],
                     }
 
                 except ProviderError as err:
