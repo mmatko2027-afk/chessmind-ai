@@ -192,6 +192,7 @@ function extractWsAuthHeaders(req: http.IncomingMessage): { headers: Record<stri
 }
 
 async function startServer() {
+  const activeLiveUsers = new Set<string>();
   startPythonBackend();
   await waitForPythonHealth();
 
@@ -301,17 +302,54 @@ async function startServer() {
   liveWss.on('connection', async (clientWs: WebSocket, req: http.IncomingMessage) => {
     const { headers } = extractWsAuthHeaders(req);
     try {
-      const authRes = await callPythonJson<{ user?: { username?: string }; error?: { message?: string } }>(
+      const authRes = await callPythonJson<{
+        user?: { username?: string; user_id?: string };
+        error?: { message?: string };
+      }>(
         'GET',
         '/internal/ws/live/auth',
         headers,
       );
 
       if (authRes.status !== 200 || !authRes.data.user) {
+        clientWs.close();
+        return;
+      }
+
+      const userId = authRes.data.user.user_id || '';
+
+      if (authRes.status !== 200 || !authRes.data.user) {
         const message =
           authRes.status === 429
             ? authRes.data.error?.message || 'Вичерпано ліміт голосового AI.'
             : 'Необхідна авторизація для голосового тренера.';
+
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            code: authRes.status === 429 ? 'budget_exceeded' : 'unauthorized',
+            message,
+          }),
+        );
+        clientWs.close();
+        return;
+      }
+
+      const userId = authRes.data.user.user_id || '';
+
+      if (userId && activeLiveUsers.has(userId)) {
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            code: 'session_already_active',
+            message: 'У вас уже відкрита активна голосова сесія.',
+          }),
+        );
+        clientWs.close();
+        return;
+      }
+
+      if (userId) activeLiveUsers.add(userId);
 
         clientWs.send(
           JSON.stringify({
@@ -463,8 +501,13 @@ async function startServer() {
             audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
           });
         } else if (msg.type === 'context' && msg.fen) {
-          const ctxText = `Поточна позиція FEN: ${msg.fen}. Рівень: ${msg.level ?? 'intermediate'}.${
-            msg.last_mistake ? ` Останнє зауваження Stockfish: ${msg.last_mistake}` : ''
+          const safeFen = String(msg.fen).replace(/[<>]/g, '').slice(0, 120);
+          const safeLevel = String(msg.level ?? 'intermediate').replace(/[<>]/g, '').slice(0, 24);
+          const safeMistake = msg.last_mistake
+            ? String(msg.last_mistake).replace(/[<>]/g, '').slice(0, 300)
+            : '';
+          const ctxText = `Поточна позиція FEN: ${safeFen}. Рівень: ${safeLevel}.${
+            safeMistake ? ` Останнє зауваження Stockfish: ${safeMistake}` : ''
           }`;
           liveSession.sendRealtimeInput({ text: ctxText });
         }

@@ -29,7 +29,7 @@ def _post_gemini(model: str, body: dict[str, Any], api_key: str) -> dict[str, An
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:240]
         raise ProviderError("provider_unavailable", f"Gemini speech HTTP {exc.code}: {detail}", 502, exc.code >= 500)
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError) as exc:
         raise ProviderError("provider_unavailable", f"Gemini speech request failed: {exc}", 503, True)
     if not isinstance(data, dict):
         raise ProviderError("invalid_response", "Gemini повернув неочікувану відповідь для мовного запиту.", 502, True)

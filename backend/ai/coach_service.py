@@ -82,13 +82,22 @@ class ChessOrchestrator:
 
         if moves:
             last_m = moves[-1]
+            prev_m = moves[-2] if len(moves) >= 2 else None
+            prev_eval_cp = prev_m.get("eval_cp") if prev_m else None
+            best_prev_san = None
+            if last_m.get("bestmove"):
+                prev_fen = prev_m.get("fen") if prev_m and prev_m.get("fen") else None
+                if prev_fen:
+                    best_prev_san = ChessBoard(prev_fen).uci_to_san(last_m["bestmove"])
 
             last_move_eval = {
                 "san": last_m.get("san"),
                 "color": last_m.get("color"),
                 "quality": last_m.get("quality"),
                 "cp_loss": last_m.get("cp_loss"),
+                "prev_eval_cp": prev_eval_cp,
                 "bestmove_uci": last_m.get("bestmove"),
+                "bestmove_san": best_prev_san,
                 "eval_cp": last_m.get("eval_cp"),
                 "note": last_m.get("mistake_note"),
             }

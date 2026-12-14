@@ -11,9 +11,8 @@ from .errors import ProviderError
 from .prompts import PROMPT_VERSION
 from .providers import provider_manager
 SAN_MENTION_RE = re.compile(
-    r"\b(?:O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?)\b"
+    r"\b(?:O-O-O|O-O|[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][18]=[QRBN][+#]?)\b"
 )
-
 def _normalize_move(move: str) -> str:
     return move.strip().replace("0-0-0", "O-O-O").replace("0-0", "O-O")
 
@@ -86,6 +85,13 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
         and _normalize_move(selected_move).rstrip("+#")
         == _normalize_move(best_legal_move).rstrip("+#")
     )
+
+    answer_out = str(res.get("answer") or "")
+    if unverified_moves and (selected_move or best_legal_move):
+        answer_out = (
+            f"{answer_out} (Примітка: орієнтуйтеся на перевірений легальний хід "
+            f"{selected_move or best_legal_move}.)"
+        ).strip()
 
     return {
         **res,
@@ -319,5 +325,72 @@ class AIGateway:
             True,
         )
 
-
+    def run_speech_task(
+        self,
+        *,
+        user: dict[str, Any],
+        task_type: str,
+        model: str,
+        request_id: str,
+        call_fn,
+    ) -> dict[str, Any]:
+        ok, msg = self.ensure_quota_available(user["user_id"])
+        if not ok:
+            raise ProviderError("budget_exceeded", msg or "AI-квоту вичерпано.", 429, False)
+        ckey = f"gemini:{model}"
+        if not provider_manager.circuits.can_attempt(ckey):
+            raise ProviderError("provider_unavailable", f"Circuit open для {ckey}", 503, True)
+        routing = db.get_routing_config()
+        t0 = time.monotonic()
+        try:
+            payload = call_fn()
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            provider_manager.circuits.record_success(ckey)
+            in_tok = int(payload.get("input_tokens") or 0)
+            out_tok = int(payload.get("output_tokens") or 0)
+            db.record_ai_usage(
+                {
+                    "user_id": user["user_id"],
+                    "user_email": user["email"],
+                    "username": user["username"],
+                    "provider": "gemini",
+                    "model": model,
+                    "task_type": task_type,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "total_tokens": in_tok + out_tok,
+                    "cost": compute_token_cost(model, in_tok, out_tok),
+                    "latency_ms": latency_ms,
+                    "success": True,
+                    "request_id": request_id,
+                }
+            )
+            return {**payload, "latency_ms": latency_ms}
+        except ProviderError as err:
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            provider_manager.circuits.record_failure(
+                ckey,
+                err.message,
+                int(routing.get("circuit_breaker_threshold", 3)),
+                int(routing.get("circuit_breaker_cooldown_ms", 45000)),
+            )
+            db.record_ai_usage(
+                {
+                    "user_id": user["user_id"],
+                    "user_email": user["email"],
+                    "username": user["username"],
+                    "provider": "gemini",
+                    "model": model,
+                    "task_type": task_type,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "total_tokens": 0,
+                    "cost": 0.0,
+                    "latency_ms": latency_ms,
+                    "success": False,
+                    "error_kind": err.kind,
+                    "request_id": request_id,
+                }
+            )
+            raise
 ai_gateway = AIGateway()

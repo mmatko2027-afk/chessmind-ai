@@ -480,7 +480,7 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
         sol = game["puzzle_meta"].get("solution_uci") or []
         if mv.uci in sol:
             game["puzzle_meta"]["solved"] = True
-            game["status"] = "checkmate" if board.is_checkmate() else "checkmate"
+            game["status"] = "checkmate"
             game["winner"] = player_color
 
     if game.get("game_mode") == "survival" and game.get("survival_lives") is not None:
@@ -573,6 +573,9 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
 
 def resign_game(game: dict[str, Any], user_id: str, request_id: str) -> dict[str, Any]:
     if game.get("status") != "active":
+        return serialize_game(game)
+    if _sync_clocks_elapsed(game):
+        _finalize_game(game, user_id, request_id)
         return serialize_game(game)
     game["status"] = "resigned"
     game["winner"] = "black" if game["player_color"] == "white" else "white"

@@ -153,7 +153,7 @@ def clear_session_cookies(is_https: bool) -> list[str]:
     ]
 
 
-def authenticate_request(headers: dict[str, str], query_token: str | None = None) -> dict[str, Any] | None:
+def authenticate_request(headers: dict[str, str]) -> dict[str, Any] | None:
     auth_header = headers.get("authorization") or headers.get("Authorization") or ""
     token = ""
     if auth_header.lower().startswith("bearer "):

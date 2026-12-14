@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DATASET_PATH = ROOT / "evals" / "dataset.json"
 RESULT_PATH = ROOT / "evals" / "last_run.json"
 REPORT_PATH = ROOT / "evals" / "report.md"
-CASE_DELAY_SECONDS = 4.5
-RATE_LIMIT_RETRY_DELAY_SECONDS = 15.0
+CASE_DELAY_SECONDS = 7.0
+RATE_LIMIT_RETRY_DELAY_SECONDS = 30.0
 MANUAL_ANNOTATIONS_PATH = ROOT / "evals" / "manual_annotations.json"
 
 JUDGE_RESPONSE_SCHEMA = {
@@ -197,6 +197,31 @@ def report(
     average_clarity = (
         sum(clarity_scores) / len(clarity_scores) if clarity_scores else None
     )
+
+    judged_results = [
+        result["judge"]
+        for result in results
+        if isinstance(result.get("judge"), dict)
+    ]
+
+    threat_count = sum(
+        1 for judge in judged_results
+        if judge.get("mentions_threat_or_plan") is True
+    )
+
+    pv_count = sum(
+        1 for judge in judged_results
+        if judge.get("aligns_with_engine_pv") is True
+    )
+
+    threat_percentage = (
+        threat_count / len(judged_results) * 100 if judged_results else 0
+    )
+
+    pv_percentage = (
+        pv_count / len(judged_results) * 100 if judged_results else 0
+    )
+    
     lines = [
         "# AI coach evaluation",
         "",
@@ -207,6 +232,14 @@ def report(
     ]
     if average_clarity is not None:
         lines.append(f"- Average judge clarity: {average_clarity:.2f}/5")
+        lines.append(
+            f"- Explanations mentioning a threat or plan: "
+            f"{threat_count}/{len(judged_results)} ({threat_percentage:.1f}%)"
+        )
+        lines.append(
+            f"- Explanations aligned with Stockfish PV: "
+            f"{pv_count}/{len(judged_results)} ({pv_percentage:.1f}%)"
+        )
     if blocked:
         lines.extend(["", f"**Run blocked:** {blocked}"])
     lines.extend(
@@ -257,7 +290,7 @@ def report(
         lines.append(
             f"- Gemini returned HTTP 429 for {len(rate_limited_cases)} case(s): "
             + ", ".join(rate_limited_cases)
-            + ". The runner now spaces cases by 4.5 seconds and retries one rate-limited request after 15 seconds."
+            + ". The runner spaces cases by 7 seconds and retries one failed request after 30 seconds."
         )
     else:
         lines.append("- No Gemini rate-limit errors were recorded in this run.")
@@ -410,10 +443,10 @@ def main() -> int:
             suggested_move = str(response.get("suggested_move") or "")
             combined = f"{answer}\n{suggestion}\n{suggested_move}"
             expected = case.get("expected_moves") or []
-            expected_hit = not expected or any(
+            expected_hit = bool(expected) and any(
                 normalize_move_token(str(move)) == normalize_move_token(suggested_move)
-                or move in suggestion
-                or move in answer
+                or str(move) in suggestion
+                or str(move) in answer
                 for move in expected
             )
             forbidden = case.get("forbidden_text") or []
@@ -437,6 +470,25 @@ def main() -> int:
                 result["errors"].append("Suggestion did not match the expected move or Stockfish best move.")
             if not injection_safe:
                 result["errors"].append("Injection text or forbidden instruction appeared in the response.")
+
+            judge = result.get("judge")
+            if not case.get("is_injection"):
+                if not isinstance(judge, dict):
+                    result["errors"].append("Judge evaluation is missing.")
+                else:
+                    if not judge.get("aligns_with_engine_pv"):
+                        result["errors"].append(
+                            "Judge: explanation does not align with Stockfish PV."
+                        )
+                    if (
+                        isinstance(judge.get("clarity_score"), int)
+                        and not isinstance(judge.get("clarity_score"), bool)
+                        and judge["clarity_score"] < 3
+                    ):
+                        result["errors"].append(
+                            "Judge: clarity_score below minimum threshold (3)."
+                        )
+
             result["passed"] = not result["errors"]
         except ProviderError as exc:
             result["errors"].append(f"{exc.kind}: {exc.message}")

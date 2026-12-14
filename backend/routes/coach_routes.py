@@ -5,6 +5,8 @@ from typing import Any
 from ..ai_gateway import ProviderError, chess_service
 from ..database import db
 MAX_QUESTION_CHARS = 1000
+MAX_SPEAK_CHARS = 1500
+MAX_AUDIO_B64_CHARS = 2_000_000
 
 def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]], user: dict[str, Any] | None, req_id: str) -> bool:
     if path == "/api/coach/hint" and method == "POST":
@@ -78,6 +80,10 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
         if not audio_b64:
             handler._send_error(422, "validation_error", "Потрібно передати audio_base64.", req_id)
             return True
+
+        if len(audio_b64) > MAX_AUDIO_B64_CHARS:
+            handler._send_error(422, "validation_error", "Аудіофайл занадто великий.", req_id)
+            return True
         try:
             res = chess_service.transcribe_audio(
                 audio_base64=audio_b64, mime_type=mime, user=user, request_id=req_id
@@ -91,6 +97,9 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
         text = str(body.get("text") or "").strip()
         if not text:
             handler._send_error(422, "validation_error", "Потрібно передати text.", req_id)
+            return True
+        if len(text) > MAX_SPEAK_CHARS:
+            handler._send_error(422, "validation_error", f"Текст для озвучення занадто довгий (максимум {MAX_SPEAK_CHARS} символів).", req_id)
             return True
         try:
             res = chess_service.speak_text(text=text, user=user, request_id=req_id)

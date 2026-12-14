@@ -1,4 +1,5 @@
 import json
+from random import choices
 import re
 import time
 import threading
@@ -134,7 +135,8 @@ class AIProviderManager:
             raise ProviderError("provider_unavailable", f"OpenAI HTTP {err.code}", 503, True)
         except Exception as exc:
             raise ProviderError("provider_unavailable", f"OpenAI error: {exc}", 503, True)
-        raw_text = data["choices"][0]["message"]["content"]
+        choices = data.get("choices") or []
+        raw_text = str((((choices[0] if choices else {}).get("message") or {}).get("content")) or "")
         parsed = parse_structured_coach_json(raw_text)
         
         usage = data.get("usage") or {}

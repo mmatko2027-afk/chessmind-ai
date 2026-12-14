@@ -79,10 +79,11 @@ def build_coach_user_prompt(ctx: dict[str, Any]) -> str:
         parts.append("Топ-варіанти Stockfish (MultiPV):\n" + "\n".join(lines_txt))
     if ctx.get("last_move_eval") and ctx["last_move_eval"].get("san"):
         lm = ctx["last_move_eval"]
+        best_rec = lm.get("bestmove_san") or lm.get("bestmove_uci")
         parts.append(
             f"Останній хід ({lm.get('color')}): {lm['san']}, якість={lm.get('quality')}, "
-            f"втрата={lm.get('cp_loss')} cp, оцінка після={lm.get('eval_cp')} cp, "
-            f"рекомендація рушія була={lm.get('bestmove_uci')}."
+            f"оцінка до={lm.get('prev_eval_cp')} cp, оцінка після={lm.get('eval_cp')} cp, "
+            f"втрата={lm.get('cp_loss')} cp, рекомендація рушія була={best_rec}."
         )
     parts.append(
         "Поясни позицію по суті запитання, спираючись на ці варіанти (загрози, відповідь суперника, порівняння). "

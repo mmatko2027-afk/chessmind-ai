@@ -50,7 +50,6 @@ export interface PuzzleMeta {
   title: string;
   theme: string;
   goal: string;
-  solution_uci: string[];
   solved: boolean;
 }
 
