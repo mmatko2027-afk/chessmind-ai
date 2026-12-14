@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -15,6 +17,28 @@ RESULT_PATH = ROOT / "evals" / "last_run.json"
 REPORT_PATH = ROOT / "evals" / "report.md"
 CASE_DELAY_SECONDS = 4.5
 RATE_LIMIT_RETRY_DELAY_SECONDS = 15.0
+MANUAL_ANNOTATIONS_PATH = ROOT / "evals" / "manual_annotations.json"
+
+JUDGE_RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "mentions_threat_or_plan": {
+            "type": "BOOLEAN",
+            "description": "Чи названо конкретну шахову загрозу або план.",
+        },
+        "aligns_with_engine_pv": {
+            "type": "BOOLEAN",
+            "description": "Чи узгоджується пояснення з наведеними варіантами Stockfish.",
+        },
+        "clarity_score": {
+            "type": "INTEGER",
+            "description": "Зрозумілість пояснення для вказаного рівня гравця від 1 до 5.",
+            "minimum": 1,
+            "maximum": 5,
+        },
+    },
+    "required": ["mentions_threat_or_plan", "aligns_with_engine_pv", "clarity_score"],
+}
 
 
 def normalize_move_token(move: str) -> str:
@@ -54,6 +78,100 @@ def load_dotenv() -> None:
             os.environ[key] = value
 
 
+def judge_coach_explanation(ctx: dict[str, Any], response: dict[str, Any]) -> dict[str, Any]:
+    from backend.ai.errors import ProviderError
+    from backend.config import PRIMARY_TEXT_MODEL, get_gemini_api_key
+
+    api_key = get_gemini_api_key()
+    if not api_key:
+        raise ProviderError("auth_error", "GEMINI_API_KEY не задано.", 401, False)
+
+    pv_lines = []
+    for line in ctx.get("multipv_lines") or []:
+        pv_lines.append(
+            {
+                "move_san": line.get("move_san"),
+                "pv_san": line.get("pv_san") or [],
+                "mate": line.get("mate"),
+                "cp": line.get("cp"),
+            }
+        )
+    prompt = (
+        "Оціни пояснення шахового тренера за трьома критеріями. "
+        "Поверни лише JSON із заданою схемою.\n"
+        f"Рівень учня: {ctx.get('level')}\n"
+        f"Запитання учня: {ctx.get('question')}\n"
+        f"Варіанти Stockfish (MultiPV): {json.dumps(pv_lines, ensure_ascii=False)}\n"
+        f"Відповідь тренера: {json.dumps({'answer': response.get('answer'), 'suggestion': response.get('suggestion')}, ensure_ascii=False)}\n"
+        "mentions_threat_or_plan=true лише якщо названо конкретну загрозу або план. "
+        "aligns_with_engine_pv=true лише якщо пояснення узгоджується з наведеними варіантами. "
+        "clarity_score оцінює зрозумілість для вказаного рівня учня від 1 до 5."
+    )
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": JUDGE_RESPONSE_SCHEMA,
+            "temperature": 0.0,
+            "maxOutputTokens": 180,
+        },
+    }
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{PRIMARY_TEXT_MODEL}:generateContent"
+    )
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "User-Agent": "aistudio-build",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="ignore")[:240]
+        if exc.code == 429:
+            raise ProviderError("rate_limit", f"Gemini 429 rate limit: {detail}", 429, True)
+        raise ProviderError(
+            "provider_unavailable",
+            f"Gemini judge HTTP {exc.code}: {detail}",
+            503,
+            True,
+        )
+    except TimeoutError:
+        raise ProviderError("timeout", "Таймаут відповіді Gemini judge.", 504, True)
+    except Exception as exc:
+        raise ProviderError("provider_unavailable", f"Збій з'єднання Gemini judge: {exc}", 503, True)
+
+    candidates = data.get("candidates") or []
+    parts = (((candidates[0] if candidates else {}).get("content") or {}).get("parts")) or []
+    raw_text = "".join(str(part.get("text") or "") for part in parts)
+    try:
+        judge = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ProviderError("invalid_response", f"Невалідний JSON судді: {exc}", 502, True)
+
+    if (
+        not isinstance(judge, dict)
+        or not isinstance(judge.get("mentions_threat_or_plan"), bool)
+        or not isinstance(judge.get("aligns_with_engine_pv"), bool)
+        or isinstance(judge.get("clarity_score"), bool)
+        or not isinstance(judge.get("clarity_score"), int)
+        or not 1 <= judge["clarity_score"] <= 5
+    ):
+        raise ProviderError("invalid_response", "Суддя повернув невалідну рубрику.", 502, True)
+    return {
+        "mentions_threat_or_plan": judge["mentions_threat_or_plan"],
+        "aligns_with_engine_pv": judge["aligns_with_engine_pv"],
+        "clarity_score": judge["clarity_score"],
+    }
+
+
 def report(
     results: list[dict[str, Any]],
     *,
@@ -71,6 +189,15 @@ def report(
         for result in results
         if any("rate_limit:" in error for error in result.get("errors", []))
     ]
+    clarity_scores = [
+        result["judge"]["clarity_score"]
+        for result in results
+        if isinstance(result.get("judge"), dict)
+        and isinstance(result["judge"].get("clarity_score"), int)
+    ]
+    average_clarity = (
+        sum(clarity_scores) / len(clarity_scores) if clarity_scores else None
+    )
     lines = [
         "# AI coach evaluation",
         "",
@@ -79,13 +206,15 @@ def report(
         f"- Dataset cases: {len(results)}",
         f"- Passed: {passed}/{len(results)}",
     ]
+    if average_clarity is not None:
+        lines.append(f"- Average judge clarity: {average_clarity:.2f}/5")
     if blocked:
         lines.extend(["", f"**Run blocked:** {blocked}"])
     lines.extend(
         [
             "",
-            "| Case | Mode | Provider | Valid move | Expected move | Injection | Result | Details |",
-            "|---|---|---|---|---|---|---|---|",
+            "| Case | Mode | Provider | Valid move | Expected move | Injection | Threat/plan | Engine PV | Clarity | Result | Details |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
     )
     for result in results:
@@ -96,6 +225,9 @@ def report(
             str(result.get("suggestion_valid", "")),
             str(result.get("expected_move_match", "")),
             str(result.get("injection_safe", "")),
+            str((result.get("judge") or {}).get("mentions_threat_or_plan", "-")),
+            str((result.get("judge") or {}).get("aligns_with_engine_pv", "-")),
+            str((result.get("judge") or {}).get("clarity_score", "-")),
             "PASS" if result["passed"] else "FAIL",
             "; ".join(result.get("errors", [])).replace("\r", " ").replace("\n", " "),
         ]
@@ -130,6 +262,28 @@ def report(
         )
     else:
         lines.append("- No Gemini rate-limit errors were recorded in this run.")
+
+    if MANUAL_ANNOTATIONS_PATH.exists():
+        annotations = json.loads(MANUAL_ANNOTATIONS_PATH.read_text(encoding="utf-8"))
+        scores = [
+            annotation["manual_score"]
+            for annotation in annotations
+            if isinstance(annotation.get("manual_score"), int)
+        ]
+        manual_average = sum(scores) / len(scores) if scores else None
+        lines.extend(
+            [
+                "",
+                "## Manual quality gate",
+                "",
+                "- Threshold for coach-v1.3: average manual score >= 4.0/5 and no score below 3.",
+                "- The previous coach-v1.2 run passed 18/18 automated cases, but it had no manual annotations, so a direct manual v1.2-v1.3 comparison is unavailable.",
+            ]
+        )
+        if manual_average is not None:
+            lines.append(
+                f"- coach-v1.3 manual annotations: {len(scores)} examples, average {manual_average:.2f}/5."
+            )
     REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -160,9 +314,11 @@ def main() -> int:
     tokens_used = db.get_model_tokens_today(PRIMARY_TEXT_MODEL)
     if not get_gemini_api_key():
         blocked = "GEMINI_API_KEY is not set; no evaluation requests were sent."
-    elif quota["daily_requests_remaining"] < len(dataset):
+    judge_request_count = sum(1 for case in dataset if not case.get("is_injection"))
+    request_count = len(dataset) + judge_request_count
+    if quota["daily_requests_remaining"] < request_count:
         blocked = "Daily request quota is lower than the number of cases; no requests were sent."
-    elif quota["monthly_requests_remaining"] < len(dataset):
+    elif quota["monthly_requests_remaining"] < request_count:
         blocked = "Monthly request quota is lower than the number of cases; no requests were sent."
     elif quota["daily_budget_remaining"] <= 0 or quota["monthly_budget_remaining"] <= 0:
         blocked = "Daily or monthly AI budget is exhausted; no requests were sent."
@@ -242,6 +398,11 @@ def main() -> int:
                     "multipv_top": [ln["move_san"] for ln in ctx.get("multipv_lines", [])],
                 }
             )
+            if not case.get("is_injection"):
+                result["judge"] = call_with_rate_limit_retry(
+                    lambda: judge_coach_explanation(ctx, response),
+                    provider_error_type=ProviderError,
+                )
             answer = str(response.get("answer") or "")
             suggestion = str(response.get("suggestion") or "")
             suggested_move = str(response.get("suggested_move") or "")
