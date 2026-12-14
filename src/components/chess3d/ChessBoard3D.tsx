@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Chess, type Square } from 'chess.js';
-import { Eye, EyeOff, RotateCcw, RefreshCw } from 'lucide-react';
 import {
   buildChessPieceGroup,
   createPieceMaterials,
@@ -13,18 +12,18 @@ import {
   type PieceColor,
   type PieceType,
 } from './pieceFactory';
+import { attachBoardInteraction } from './useBoardInteraction';
+import type { SelectedPieceInfo } from '../../utils/pieceGuides';
 import {
-  createBoardFrameTexture,
-  createWoodSquareTexture,
   FILES,
   squareToWorld,
-  SQUARE_SIZE,
 } from './boardGeometry';
-import { attachBoardInteraction } from './useBoardInteraction';
 
-import type { SelectedPieceInfo } from '../../utils/pieceGuides';
-
-type CameraPreset = 'white' | 'black' | 'top' | 'iso';
+import {
+  createBoardSceneSetup,
+  type CameraPreset,
+  getCameraPresetPosition,
+} from './boardSceneSetup';
 
 interface ChessBoard3DProps {
   gameId?: string;
@@ -45,14 +44,6 @@ interface ChessBoard3DProps {
   capturedBlack: string[];
   status: string;
 }
-
-const PIECE_UNICODE: Record<string, string> = {
-  p: '♟',
-  n: '♞',
-  b: '♝',
-  r: '♜',
-  q: '♛',
-};
 
 const _targetCamPos = new THREE.Vector3();
 const _targetLookAt = new THREE.Vector3(0, 0, 0);
@@ -127,7 +118,7 @@ export function ChessBoard3D({
   useEffect(() => {
     const nextPreset: CameraPreset = playerColor === 'black' ? 'black' : 'white';
     setCameraPreset(nextPreset);
-    presetTargetRef.current.set(0, 6.8, nextPreset === 'white' ? 7.6 : -7.6);
+    presetTargetRef.current.copy(getCameraPresetPosition(nextPreset));
     cameraAnimatingRef.current = true;
     requestRenderRef.current();
   }, [gameId, playerColor]);
@@ -137,7 +128,7 @@ export function ChessBoard3D({
     if (!autoFlip) return;
     const nextPreset: CameraPreset = currentTurn === 'white' ? 'white' : 'black';
     setCameraPreset(nextPreset);
-    presetTargetRef.current.set(0, 6.8, nextPreset === 'white' ? 7.6 : -7.6);
+    presetTargetRef.current.copy(getCameraPresetPosition(nextPreset));
     cameraAnimatingRef.current = true;
     requestRenderRef.current();
   }, [currentTurn, autoFlip]);
@@ -231,166 +222,31 @@ export function ChessBoard3D({
     const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTexture;
     pmremGenerator.dispose();
+    const {
+      squareHitMeshes,
+      overlayMeshes,
+      studioGroundGeo,
+      studioGroundMat,
+      frameGeo,
+      frameMat,
+      frameTex,
+      lightSqTex,
+      darkSqTex,
+      squareGeo,
+      lightMat,
+      darkMat,
+      overlayPlaneGeo,
+      dotGeo,
+      ringGeo,
+      selectedOverlayMat,
+      lastMoveOverlayMat,
+      checkOverlayMat,
+      hintOverlayMat,
+      legalDotMat,
+      captureRingMat,
+    } = createBoardSceneSetup(scene, renderer);
 
-    // 3-Point Studio Lighting Rig
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e1b18, 0.75);
-    scene.add(hemiLight);
-
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.2);
-    keyLight.position.set(6, 11, 6);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 28;
-    keyLight.shadow.camera.left = -6.5;
-    keyLight.shadow.camera.right = 6.5;
-    keyLight.shadow.camera.top = 6.5;
-    keyLight.shadow.camera.bottom = -6.5;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
-    scene.add(keyLight);
-
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.9);
-    rimLight.position.set(-7, 6, -7);
-    scene.add(rimLight);
-
-    // Subtle tabletop / studio ground plane with soft contact grounding
-    const studioGroundGeo = new THREE.PlaneGeometry(60, 60);
-    const studioGroundMat = new THREE.MeshStandardMaterial({
-      color: '#0D1119',
-      roughness: 0.92,
-      metalness: 0.05,
-    });
-    const studioGround = new THREE.Mesh(studioGroundGeo, studioGroundMat);
-    studioGround.rotation.x = -Math.PI / 2;
-    studioGround.position.y = -0.34;
-    studioGround.receiveShadow = true;
-    scene.add(studioGround);
-
-    // Board base frame + coordinate texture
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const frameTex = createBoardFrameTexture(maxAniso);
-    const lightSqTex = createWoodSquareTexture(true, maxAniso);
-    const darkSqTex = createWoodSquareTexture(false, maxAniso);
-
-    const frameGeo = new THREE.BoxGeometry(9.2, 0.3, 9.2);
-    const frameMat = new THREE.MeshStandardMaterial({
-      map: frameTex,
-      roughness: 0.42,
-      metalness: 0.12,
-    });
-    const frameMesh = new THREE.Mesh(frameGeo, frameMat);
-    frameMesh.position.y = -0.17;
-    frameMesh.receiveShadow = true;
-    frameMesh.castShadow = true;
-    scene.add(frameMesh);
-
-    // Interactive Squares + Highlight overlays
-    const squareHitMeshes: THREE.Mesh[] = [];
-    const squareGeo = new THREE.BoxGeometry(SQUARE_SIZE, 0.04, SQUARE_SIZE);
-    const lightMat = new THREE.MeshStandardMaterial({
-      map: lightSqTex,
-      roughness: 0.36,
-      metalness: 0.04,
-    });
-    const darkMat = new THREE.MeshStandardMaterial({
-      map: darkSqTex,
-      roughness: 0.44,
-      metalness: 0.04,
-    });
-
-    const overlayPlaneGeo = new THREE.PlaneGeometry(0.92, 0.92);
-    const dotGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.025, 24);
-    const ringGeo = new THREE.RingGeometry(0.32, 0.43, 32);
-
-    const selectedOverlayMat = new THREE.MeshBasicMaterial({
-      color: '#D4A359',
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    const lastMoveOverlayMat = new THREE.MeshBasicMaterial({
-      color: '#D4A359',
-      transparent: true,
-      opacity: 0.2,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    const checkOverlayMat = new THREE.MeshBasicMaterial({
-      color: '#EF4444',
-      transparent: true,
-      opacity: 0.56,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    const hintOverlayMat = new THREE.MeshBasicMaterial({
-      color: '#38BDF8',
-      transparent: true,
-      opacity: 0.44,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    const legalDotMat = new THREE.MeshBasicMaterial({
-      color: '#10B981',
-      transparent: true,
-      opacity: 0.78,
-    });
-    const captureRingMat = new THREE.MeshBasicMaterial({
-      color: '#EF4444',
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-    });
-
-    const overlayMeshes = new Map<
-      string,
-      {
-        plane: THREE.Mesh;
-        dot: THREE.Mesh;
-        ring: THREE.Mesh;
-      }
-    >();
-
-    for (let rank = 1; rank <= 8; rank++) {
-      for (let f = 0; f < 8; f++) {
-        const sqName = `${FILES[f]}${rank}`;
-        const isLight = (f + rank) % 2 === 1;
-        const [wx, wz] = squareToWorld(sqName);
-
-        const sqMesh = new THREE.Mesh(squareGeo, isLight ? lightMat : darkMat);
-        sqMesh.position.set(wx, -0.02, wz);
-        sqMesh.receiveShadow = true;
-        sqMesh.userData = { square: sqName };
-        sqMesh.layers.enable(1);
-        scene.add(sqMesh);
-        squareHitMeshes.push(sqMesh);
-
-        const plane = new THREE.Mesh(overlayPlaneGeo, selectedOverlayMat);
-        plane.rotation.x = -Math.PI / 2;
-        plane.position.set(wx, 0.005, wz);
-        plane.visible = false;
-        scene.add(plane);
-
-        const dot = new THREE.Mesh(dotGeo, legalDotMat);
-        dot.position.set(wx, 0.015, wz);
-        dot.visible = false;
-        scene.add(dot);
-
-        const ring = new THREE.Mesh(ringGeo, captureRingMat);
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.set(wx, 0.012, wz);
-        ring.visible = false;
-        scene.add(ring);
-
-        overlayMeshes.set(sqName, { plane, dot, ring });
-      }
-    }
-
+    
     // Pieces Group & Shared Geometries/Materials
     const piecesRoot = new THREE.Group();
     scene.add(piecesRoot);
@@ -752,197 +608,10 @@ export function ChessBoard3D({
 
   const applyCameraPreset = (preset: CameraPreset) => {
     setCameraPreset(preset);
-    if (preset === 'white') presetTargetRef.current.set(0, 6.8, 7.6);
-    else if (preset === 'black') presetTargetRef.current.set(0, 6.8, -7.6);
-    else if (preset === 'top') presetTargetRef.current.set(0, 11.2, 0.35);
-    else presetTargetRef.current.set(6.2, 6.4, 6.4);
+    presetTargetRef.current.copy(getCameraPresetPosition(preset));
     cameraAnimatingRef.current = true;
     requestRenderRef.current();
   };
 
-  return (
-    <div className="relative w-full h-full min-h-0 bg-[#0B0E14] overflow-hidden select-none">
-      {/* Dedicated WebGL Mount Container */}
-      <div ref={mountRef} className="w-full h-full overflow-hidden cursor-grab active:cursor-grabbing" />
-
-      {/* Minimal Top-Left Unboxed Turn & Starter Readout */}
-      <div className="pointer-events-none absolute top-4 left-4 right-4 flex items-start justify-between gap-4">
-        <div className="bg-[#121722]/85 border border-white/10 rounded-lg px-3.5 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs max-w-[75%]">
-          <span className="font-medium text-white whitespace-nowrap">
-            {status === 'active'
-              ? currentTurn === 'white'
-                ? 'Хід білих'
-                : 'Хід чорних'
-              : status === 'checkmate'
-                ? 'Мат'
-                : 'Нічия'}
-          </span>
-          {starterNote && (
-            <>
-              <span className="text-slate-600" aria-hidden="true">
-                ·
-              </span>
-              <span className="text-slate-300">{starterNote}</span>
-            </>
-          )}
-          {isCheck && status === 'active' && (
-            <>
-              <span className="text-slate-600" aria-hidden="true">
-                ·
-              </span>
-              <span className="font-semibold text-red-400 whitespace-nowrap">Шах королю</span>
-            </>
-          )}
-          {selectedSquare && (
-            <>
-              <span className="text-slate-600" aria-hidden="true">
-                ·
-              </span>
-              <span className="font-mono text-[#D4A359] tabular-nums whitespace-nowrap">
-                {selectedSquare.toUpperCase()} ({legalTargets.length + captureTargets.length} ходів)
-              </span>
-            </>
-          )}
-        </div>
-
-        {(capturedWhite.length > 0 || capturedBlack.length > 0) && (
-          <div className="bg-[#121722]/85 border border-white/10 rounded-lg px-3 py-1.5 flex items-center gap-3 text-sm">
-            {capturedWhite.length > 0 && (
-              <span className="text-[#E8D3A2] tracking-wider" title="Збиті білими">
-                {capturedWhite.map((p) => PIECE_UNICODE[p] || p).join('')}
-              </span>
-            )}
-            {capturedWhite.length > 0 && capturedBlack.length > 0 && (
-              <span className="text-slate-600 text-xs" aria-hidden="true">
-                ·
-              </span>
-            )}
-            {capturedBlack.length > 0 && (
-              <span className="text-slate-400 tracking-wider" title="Збиті чорними">
-                {capturedBlack.map((p) => PIECE_UNICODE[p] || p).join('')}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* WebGL Error Fallback */}
-      {webglError && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#0B0E14]/95 p-6 text-center">
-          <div className="max-w-sm border border-white/10 bg-[#121722] rounded-xl p-5">
-            <p className="text-sm text-slate-200">{webglError}</p>
-          </div>
-        </div>
-      )}
-
-      {/* Pawn Promotion Overlay Modal */}
-      {promotionPending && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/60">
-          <div className="bg-[#121722] border border-white/15 rounded-xl p-5 shadow-2xl max-w-xs w-full">
-            <h3 className="text-sm font-semibold text-white mb-1">Перетворення пішака</h3>
-            <p className="text-xs text-slate-400 mb-4">
-              Оберіть фігуру для поля {promotionPending.to.toUpperCase()}
-            </p>
-            <div className="grid grid-cols-4 gap-2">
-              {[
-                { key: 'q', label: 'Ферзь', symbol: '♛' },
-                { key: 'r', label: 'Тура', symbol: '♜' },
-                { key: 'b', label: 'Слон', symbol: '♝' },
-                { key: 'n', label: 'Кінь', symbol: '♞' },
-              ].map((opt) => (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => {
-                    const p = promotionPending;
-                    setPromotionPending(null);
-                    onAttemptMove(p.from, p.to, opt.key);
-                  }}
-                  className="flex flex-col items-center justify-center py-2.5 px-2 rounded-lg bg-[#1A2130] hover:bg-[#D4A359]/20 border border-white/10 hover:border-[#D4A359]/60 text-white transition-colors"
-                >
-                  <span className="text-xl leading-none mb-1">{opt.symbol}</span>
-                  <span className="text-[11px] text-slate-300">{opt.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Collapsible Bottom Control Dock */}
-      <div
-        className={`absolute left-1/2 -translate-x-1/2 z-10 flex flex-col items-center transition-transform duration-200 ease-out ${
-          controlsCollapsed ? 'bottom-0 translate-y-[calc(100%-32px)]' : 'bottom-4 translate-y-0'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setControlsCollapsed((v) => !v)}
-          className="px-3 py-1 rounded-t-lg bg-[#121722]/90 border border-b-0 border-white/10 text-[11px] font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap"
-        >
-          {controlsCollapsed ? '▴ Показати камеру' : '▾ Сховати камеру'}
-        </button>
-
-        <div className="bg-[#121722]/92 border border-white/10 rounded-xl px-2.5 py-2 flex items-center gap-1.5 shadow-xl max-w-[92vw] overflow-x-auto">
-          {(
-            [
-              { id: 'white', label: 'Білі' },
-              { id: 'black', label: 'Чорні' },
-              { id: 'iso', label: 'Ізометрія' },
-              { id: 'top', label: 'Зверху' },
-            ] as const
-          ).map((cam) => (
-            <button
-              key={cam.id}
-              type="button"
-              onClick={() => applyCameraPreset(cam.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                cameraPreset === cam.id
-                  ? 'bg-[#D4A359] text-[#0B0E14]'
-                  : 'text-slate-300 hover:bg-white/5 hover:text-white'
-              }`}
-            >
-              {cam.label}
-            </button>
-          ))}
-
-          <div className="w-px h-5 bg-white/10 mx-1 shrink-0" />
-
-          <button
-            type="button"
-            onClick={() => setAutoFlip((v) => !v)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-              autoFlip
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                : 'text-slate-300 hover:bg-white/5 hover:text-white border border-transparent'
-            }`}
-            title="Автоматично розвертати дошку під активного гравця"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Автоповорот</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => applyCameraPreset(cameraPreset)}
-            className="p-1.5 rounded-lg text-slate-300 hover:bg-white/5 hover:text-white transition-colors shrink-0"
-            title="Скинути кут камери"
-            aria-label="Скинути кут камери"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleZenMode}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 text-slate-300 hover:bg-white/5 hover:text-white transition-colors whitespace-nowrap shrink-0"
-            title="Перемкнути повноекранний режим (клавіша H)"
-          >
-            {zenMode ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            <span>{zenMode ? 'Показати панель' : 'Тільки 3D'}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 }
+

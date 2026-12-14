@@ -22,6 +22,7 @@ const GEMINI_VOICE_MODEL =
   'gemini-4-live';
 const MAX_LIVE_SESSION_MS = 180_000;
 let pythonProc: ChildProcess | null = null;
+let restartAttempts = 0;
 let shuttingDown = false;
 
 function startPythonBackend(): void {
@@ -44,11 +45,23 @@ function startPythonBackend(): void {
     const text = chunk.toString('utf-8').trim();
     if (text) console.error(`[python:err] ${text}`);
   });
+  let restartAttempts = 0;
+  const MAX_RESTART_ATTEMPTS = 5;
+
   pythonProc.on('exit', (code) => {
-    if (!shuttingDown) {
-      console.error(`[python] backend exited with code ${code}; restarting in 1s...`);
-      setTimeout(startPythonBackend, 1000);
+    if (shuttingDown) return;
+    if (code === 78) {
+      console.error('[python] fatal configuration error (exit 78); stopping hybrid server.');
+      process.exit(1);
     }
+    if (restartAttempts >= MAX_RESTART_ATTEMPTS) {
+      console.error(`[python] exceeded ${MAX_RESTART_ATTEMPTS} restart attempts; exiting.`);
+      process.exit(1);
+    }
+    const delayMs = Math.min(16000, 1000 * 2 ** restartAttempts);
+    restartAttempts += 1;
+    console.error(`[python] exited (${code}); retry #${restartAttempts} in ${delayMs}ms...`);
+    setTimeout(startPythonBackend, delayMs);
   });
 }
 
@@ -70,7 +83,10 @@ async function waitForPythonHealth(timeoutMs = 10000): Promise<void> {
           resolve(false);
         });
       });
-      if (ok) return;
+      if (ok) {
+        restartAttempts = 0;
+        return;
+      }
     } catch {
       // Retry
     }
@@ -340,7 +356,7 @@ async function startServer() {
     let sessionStartedAt = 0;
     let sessionUsage: {
       promptTokenCount?: number;
-      candidatesTokenCount?: number;
+      responseTokenCount?: number;
     } | null = null;
 
     let sessionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -363,7 +379,7 @@ async function startServer() {
           if (message.usageMetadata) {
             sessionUsage = {
               promptTokenCount: message.usageMetadata.promptTokenCount,
-              candidatesTokenCount: message.usageMetadata.candidatesTokenCount,
+              responseTokenCount: message.usageMetadata.responseTokenCount,
             };
           }
             const content = message.serverContent;

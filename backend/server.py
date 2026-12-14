@@ -303,7 +303,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 usage = body.get("usageMetadata") or {}
 
                 input_tokens = int(usage.get("promptTokenCount") or 0)
-                output_tokens = int(usage.get("candidatesTokenCount") or 0)
+                output_tokens = int(usage.get("responseTokenCount") or 0)
 
                 duration_ms = max(0, int(body.get("duration_ms") or 0))
                 total_tokens = input_tokens + output_tokens
