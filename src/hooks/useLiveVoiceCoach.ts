@@ -154,9 +154,7 @@ export function useLiveVoiceCoach({
       nextStartTimeRef.current = outputCtx.currentTime;
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const token = getAccessToken();
-      const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : '';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/live-coach${tokenQuery}`);
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/live-coach`);
       wsRef.current = ws;
 
       ws.onopen = () => {

@@ -121,11 +121,7 @@ export function useAdminDashboard(
     void refreshAdminTelemetry();
     void refreshAdminData();
 
-    const token = getAccessToken();
-    const sseUrl = token
-      ? `/api/telemetry/stream?token=${encodeURIComponent(token)}`
-      : '/api/telemetry/stream';
-    const eventSource = new EventSource(sseUrl, { withCredentials: true });
+    const eventSource = new EventSource('/api/telemetry/stream', { withCredentials: true });
     eventSource.onopen = () => setSseConnected(true);
     eventSource.onerror = () => setSseConnected(false);
     eventSource.onmessage = (event) => {

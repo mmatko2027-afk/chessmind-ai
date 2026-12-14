@@ -182,12 +182,13 @@ async function callPythonJson<T>(
 }
 
 function extractWsAuthHeaders(req: http.IncomingMessage): { headers: Record<string, string>; token: string } {
-  const urlObj = new URL(req.url || '/', 'http://localhost');
-  const token = urlObj.searchParams.get('token') || '';
   const headers: Record<string, string> = {};
-  if (req.headers.cookie) headers.cookie = req.headers.cookie;
-  if (token) headers.authorization = `Bearer ${token}`;
-  return { headers, token };
+
+  if (req.headers.cookie) {
+    headers.cookie = req.headers.cookie;
+  }
+
+  return { headers, token: '' };
 }
 
 async function startServer() {

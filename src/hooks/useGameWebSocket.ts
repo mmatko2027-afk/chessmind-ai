@@ -47,10 +47,8 @@ export function useGameWebSocket({
       const proto =
         window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 
-      const token = getAccessToken();
-      const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : '';
       const wsUrl =
-        `${proto}//${window.location.host}/ws/games/${encodeURIComponent(gameId)}${tokenQuery}`;
+        `${proto}//${window.location.host}/ws/games/${encodeURIComponent(gameId)}`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;

@@ -1,32 +1,31 @@
 import { Eye, EyeOff, RotateCcw, RefreshCw } from 'lucide-react';
 import type { SelectedPieceInfo } from '../../utils/pieceGuides';
 
-import type { RefObject } from 'react';
 import type { Square } from 'chess.js';
-
+import type { Dispatch, RefObject, SetStateAction } from 'react';
 export interface BoardOverlayHUDProps {
   mountRef: RefObject<HTMLDivElement | null>;
-  currentTurn: string;
+  currentTurn: 'white' | 'black';
   starterNote: string;
   isCheck: boolean;
-  selectedSquare: Square | null;
-  legalTargets: Square[];
-  captureTargets: Square[];
+  selectedSquare: string | null;
+  legalTargets: string[];
+  captureTargets: string[];
   capturedWhite: string[];
   capturedBlack: string[];
   webglError: string | null;
   promotionPending: { from: string; to: string } | null;
   status: string;
-  setPromotionPending: (value: null) => void;
-  onAttemptMove: (from: Square, to: Square, promotion?: string) => void;
   controlsCollapsed: boolean;
-  setControlsCollapsed: (value: (v: boolean) => boolean) => void;
   cameraPreset: 'white' | 'black' | 'top' | 'iso';
   applyCameraPreset: (preset: 'white' | 'black' | 'top' | 'iso') => void;
-  setAutoFlip: (value: (v: boolean) => boolean) => void;
   autoFlip: boolean;
   onToggleZenMode: () => void;
   zenMode: boolean;
+  setPromotionPending: Dispatch<SetStateAction<{ from: string; to: string } | null>>;
+  onAttemptMove: (from: string, to: string, promotion?: string) => Promise<void>;
+  setControlsCollapsed: Dispatch<SetStateAction<boolean>>;
+  setAutoFlip: Dispatch<SetStateAction<boolean>>;
 }
 const PIECE_UNICODE: Record<string, string> = {
   p: '♟',
