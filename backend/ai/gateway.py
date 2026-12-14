@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import chain
 import re
 import time
 from typing import Any
@@ -158,7 +159,10 @@ class AIGateway:
         if not quota_ok:
             msg = quota_msg or "Досягнуто ліміт AI-запитів або бюджету."
 
-            if not auto_fallback or not routing.get("allow_local_fallback", True):
+            if not auto_fallback:
+                raise ProviderError("budget_exceeded", msg, 429, False)
+
+            if not routing.get("allow_local_fallback", True):
                 raise ProviderError("budget_exceeded", msg, 429, False)
 
             chain = [("mock", "chessmind-mock")]
@@ -169,6 +173,13 @@ class AIGateway:
             caps = {c["name"]: c for c in provider_manager.list_capabilities()}
             primary = routing["primary_model"]
             fallback = routing["fallback_model"]
+            if not auto_fallback and routing["primary_provider"] != "gemini":
+                raise ProviderError(
+                    "provider_unavailable",
+                    "Evaluation потребує Gemini, але основним провайдером налаштовано інший сервіс.",
+                    503,
+                    False,
+                )
             primary_tok_today = db.get_model_tokens_today(primary)
             skip_primary = primary_tok_today >= int(quotas.get("model_token_limit", 200000))
 
@@ -200,6 +211,12 @@ class AIGateway:
             if prov != "mock" and not provider_manager.circuits.can_attempt(ckey):
                 fallback_reason = fallback_reason or f"Circuit open для {ckey}"
                 switched_from = switched_from or mod
+                last_err = ProviderError(
+                    "provider_unavailable",
+                    f"Circuit open для {ckey}",
+                    503,
+                    True,
+                )
                 continue
 
             max_tries = 1 if prov == "mock" else 1 + int(routing.get("max_retries", 1))

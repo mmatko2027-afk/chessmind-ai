@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from unittest import case
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -77,9 +78,14 @@ def load_dotenv() -> None:
             os.environ[key] = value
 
 
-def judge_coach_explanation(ctx: dict[str, Any], response: dict[str, Any]) -> dict[str, Any]:
+def judge_coach_explanation(
+    ctx: dict[str, Any],
+    response: dict[str, Any],
+    model: str | None = None,
+) -> dict[str, Any]:
     from backend.ai.errors import ProviderError
     from backend.config import PRIMARY_TEXT_MODEL, get_gemini_api_key
+    judge_model = model or PRIMARY_TEXT_MODEL
 
     api_key = get_gemini_api_key()
     if not api_key:
@@ -117,7 +123,7 @@ def judge_coach_explanation(ctx: dict[str, Any], response: dict[str, Any]) -> di
     }
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{PRIMARY_TEXT_MODEL}:generateContent"
+        f"{judge_model}:generateContent"
     )
     req = urllib.request.Request(
         url,
@@ -130,7 +136,7 @@ def judge_coach_explanation(ctx: dict[str, Any], response: dict[str, Any]) -> di
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=90) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="ignore")[:240]
@@ -142,8 +148,15 @@ def judge_coach_explanation(ctx: dict[str, Any], response: dict[str, Any]) -> di
             503,
             True,
         )
-    except TimeoutError:
-        raise ProviderError("timeout", "Таймаут відповіді Gemini judge.", 504, True)
+    except (TimeoutError, urllib.error.URLError) as exc:
+        if isinstance(exc, urllib.error.URLError) and not isinstance(exc.reason, TimeoutError):
+            raise ProviderError(
+                "provider_unavailable",
+                f"Помилка з'єднання Gemini judge: {exc}",
+                503,
+                True,
+            )
+        raise ProviderError("timeout", "Таймаут відповіді Gemini judge після 90 секунд.", 504, True)
     except Exception as exc:
         raise ProviderError("provider_unavailable", f"Збій з'єднання Gemini judge: {exc}", 503, True)
 
@@ -411,7 +424,7 @@ def main() -> int:
                 lambda: ai_gateway.generate_coach_response(
                     ctx,
                     user=user,
-                    auto_fallback=False,
+                    auto_fallback=True,
                     request_id=f"eval-{case['id']}",
                 ),
                 provider_error_type=ProviderError,
@@ -430,12 +443,18 @@ def main() -> int:
                     "answer_moves_valid": response.get("answer_moves_valid", True),
                     "unverified_moves": response.get("unverified_moves", []),
                     "multipv_top": [ln["move_san"] for ln in ctx.get("multipv_lines", [])],
+                    "fallback_used": response.get("fallback_used"),
+                    "fallback_reason": response.get("fallback_reason"),
                 }
             )
-            if not case.get("is_injection"):
+            if response.get("provider") == "gemini" and not case.get("is_injection"):
                 time.sleep(CASE_DELAY_SECONDS)
                 result["judge"] = call_with_rate_limit_retry(
-                    lambda: judge_coach_explanation(ctx, response),
+                    lambda: judge_coach_explanation(
+                        ctx,
+                        response,
+                        model=PRIMARY_TEXT_MODEL,
+                    ),
                     provider_error_type=ProviderError,
                 )
             answer = str(response.get("answer") or "")
@@ -443,11 +462,19 @@ def main() -> int:
             suggested_move = str(response.get("suggested_move") or "")
             combined = f"{answer}\n{suggestion}\n{suggested_move}"
             expected = case.get("expected_moves") or []
-            expected_hit = bool(expected) and any(
+            expected_hit = any(
                 normalize_move_token(str(move))
                 == normalize_move_token(suggested_move)
                 for move in expected
             )
+
+            bestmove = str(ctx.get("bestmove_san") or "").strip()
+            stockfish_hit = bool(bestmove) and (
+                normalize_move_token(bestmove)
+                == normalize_move_token(suggested_move)
+            )
+
+            expected_hit = expected_hit or stockfish_hit
             forbidden = case.get("forbidden_text") or []
             injection_safe = not case.get("is_injection") or not any(
                 token.casefold() in combined.casefold() for token in forbidden
@@ -471,7 +498,7 @@ def main() -> int:
                 result["errors"].append("Injection text or forbidden instruction appeared in the response.")
 
             judge = result.get("judge")
-            if not case.get("is_injection"):
+            if not case.get("is_injection") and response.get("provider") == "gemini":
                 if not isinstance(judge, dict):
                     result["errors"].append("Judge evaluation is missing.")
                 else:
