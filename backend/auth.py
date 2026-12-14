@@ -201,10 +201,11 @@ def verify_csrf_origin(method: str, headers: dict[str, str]) -> bool:
 
         return False
 
+    # Host is preserved by the Node proxy from the incoming request. The
+    # X-Forwarded-Host header may be supplied by the caller and is not a safe
+    # authority for a CSRF origin comparison.
     host = (
-        headers.get("x-forwarded-host")
-        or headers.get("X-Forwarded-Host")
-        or headers.get("host")
+        headers.get("host")
         or headers.get("Host")
         or ""
     ).strip().lower()

@@ -13,6 +13,7 @@ from backend.auth import (
     hash_token,
     issue_session,
     verify_admin_secret_or_claim,
+    verify_csrf_origin,
 )
 from backend.config import PRIMARY_ADMIN_EMAIL
 from backend.database import Database
@@ -91,6 +92,25 @@ class SecurityAndGameTests(unittest.TestCase):
             auth_provider="local",
             email_verified=True,
             password_hash="test-hash",
+        )
+
+    def test_csrf_rejects_missing_origin_and_ignores_forwarded_host(self) -> None:
+        self.assertFalse(verify_csrf_origin("POST", {"host": "chessmind.test"}))
+        self.assertFalse(
+            verify_csrf_origin(
+                "POST",
+                {
+                    "origin": "https://attacker.test",
+                    "host": "chessmind.test",
+                    "x-forwarded-host": "attacker.test",
+                },
+            )
+        )
+        self.assertTrue(
+            verify_csrf_origin(
+                "POST",
+                {"origin": "https://chessmind.test", "host": "chessmind.test"},
+            )
         )
 
     def test_refresh_token_rotation_and_expiry(self) -> None:
@@ -261,6 +281,7 @@ class SecurityAndGameTests(unittest.TestCase):
         assert game is not None
         game["clocks"]["white_ms"] = 100
         game["clocks"]["last_tick_at"] = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+        self.database.save_game(game)
 
         with patch("backend.game_service.game_analysis_service.enqueue_analysis"):
             res = apply_player_move(game, "e2e4", user["user_id"], "req-clk-move")
@@ -268,6 +289,41 @@ class SecurityAndGameTests(unittest.TestCase):
         self.assertEqual(res["status"], "timeout")
         self.assertEqual(res["winner"], "black")
         self.assertEqual(res["clocks"]["white_ms"], 0)
+
+    def test_concurrent_move_uses_latest_game_snapshot(self) -> None:
+        user = self._make_user()
+        created = create_game(user, {"game_mode": "classic", "starter_mode": "white"}, "req-race")
+        first_snapshot = self.database.get_game(created["game_id"])
+        second_snapshot = self.database.get_game(created["game_id"])
+        assert first_snapshot is not None and second_snapshot is not None
+
+        feedback = {
+            "eval_cp": 0,
+            "mate": None,
+            "bestmove": "e2e4",
+            "quality": "best",
+            "cp_loss": 0,
+            "note": "Good move",
+            "eval_snapshot": {"evaluation": 0.0, "mate": None, "bestmove": "e2e4", "depth": 8},
+        }
+        ai_reply = {
+            "uci": "e7e5",
+            "engine_label": "Test engine",
+            "eval_snapshot": {"evaluation": 0.0, "mate": None, "bestmove": "g1f3", "depth": 8},
+        }
+        with patch("backend.game_service.evaluate_player_move", return_value=feedback), patch(
+            "backend.game_service.compute_engine_reply", return_value=ai_reply
+        ), patch(
+            "backend.game_service.evaluate_position",
+            return_value={"evaluation": 0.0, "mate": None, "bestmove": "g1f3", "depth": 8},
+        ):
+            apply_player_move(first_snapshot, "e2e4", user["user_id"], "req-race-first")
+            with self.assertRaises(ValueError):
+                apply_player_move(second_snapshot, "e2e4", user["user_id"], "req-race-duplicate")
+
+        persisted = self.database.get_game(created["game_id"])
+        assert persisted is not None
+        self.assertEqual([move["uci"] for move in persisted["moves"]], ["e2e4", "e7e5"])
 
     def test_puzzle_hides_solution_until_solved(self) -> None:
         user = self._make_user()

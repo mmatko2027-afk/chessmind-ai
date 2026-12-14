@@ -279,7 +279,10 @@ async function startServer() {
   await waitForPythonHealth();
 
   const app = express();
-  app.set('trust proxy', 1);
+  // The application is directly reachable unless a trusted proxy topology is
+  // explicitly configured. Do not accept client-supplied X-Forwarded-For as
+  // the source IP used by login rate limiting.
+  app.set('trust proxy', false);
 
   // Proxy REST, SSE telemetry, PDF exports, and Health directly to Python backend
   app.all('/health', proxyToPython);

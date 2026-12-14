@@ -417,6 +417,14 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
 
 def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request_id: str) -> dict[str, Any]:
     with _get_game_lock(game["game_id"]):
+        # Route handlers load game records before calling this function. A
+        # concurrent request may have committed while this request waited for
+        # the lock, so refresh the snapshot before applying the move.
+        latest_game = db.get_game(game["game_id"])
+        if latest_game is None:
+            raise ValueError("РџР°СЂС‚С–СЋ РЅРµ Р·РЅР°Р№РґРµРЅРѕ.")
+        game.clear()
+        game.update(latest_game)
         return _apply_player_move_unlocked(game, uci_move, user_id, request_id)
 
 
