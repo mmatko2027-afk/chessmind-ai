@@ -24,7 +24,7 @@ import {
   type CameraPreset,
   getCameraPresetPosition,
 } from './boardSceneSetup';
-
+import { BoardOverlayHUD } from './BoardOverlayHUD';
 interface ChessBoard3DProps {
   gameId?: string;
   fen: string;
@@ -612,6 +612,31 @@ export function ChessBoard3D({
     cameraAnimatingRef.current = true;
     requestRenderRef.current();
   };
+return (
+    <BoardOverlayHUD
+      mountRef={mountRef}
+      currentTurn={currentTurn}
+      starterNote={starterNote ?? ''}
+      isCheck={isCheck}
+      selectedSquare={selectedSquare}
+      legalTargets={legalTargets}
+      captureTargets={captureTargets}
+      capturedWhite={capturedWhite}
+      capturedBlack={capturedBlack}
+      webglError={webglError}
+      promotionPending={promotionPending}
+      status={status}
+      setPromotionPending={setPromotionPending}
+      onAttemptMove={onAttemptMove}
+      controlsCollapsed={controlsCollapsed}
+      setControlsCollapsed={setControlsCollapsed}
+      cameraPreset={cameraPreset}
+      applyCameraPreset={applyCameraPreset}
+      setAutoFlip={setAutoFlip}
+      autoFlip={autoFlip}
+      onToggleZenMode={onToggleZenMode}
+      zenMode={zenMode}
+    />
+  );
 
 }
-

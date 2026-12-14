@@ -221,6 +221,7 @@ class AIProviderManager:
         return {
             "answer": answer,
             "suggestion": suggestion,
+            "suggested_move": ctx.get("bestmove_san") or "",
             "has_enough_data": True,
             "missing_information": [],
             "input_tokens": 0,

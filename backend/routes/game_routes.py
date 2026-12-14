@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 import urllib.parse
 from typing import Any
-from xml.sax import handler
 
 from backend.chess_core import START_FEN
 

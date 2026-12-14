@@ -21,6 +21,8 @@ const GEMINI_VOICE_MODEL =
   process.env.GEMINI_VOICE_MODEL?.trim() ||
   'gemini-4-live';
 const MAX_LIVE_SESSION_MS = 180_000;
+const MAX_RESTART_ATTEMPTS = 5;
+
 let pythonProc: ChildProcess | null = null;
 let restartAttempts = 0;
 let shuttingDown = false;
@@ -45,9 +47,6 @@ function startPythonBackend(): void {
     const text = chunk.toString('utf-8').trim();
     if (text) console.error(`[python:err] ${text}`);
   });
-  let restartAttempts = 0;
-  const MAX_RESTART_ATTEMPTS = 5;
-
   pythonProc.on('exit', (code) => {
     if (shuttingDown) return;
     if (code === 78) {

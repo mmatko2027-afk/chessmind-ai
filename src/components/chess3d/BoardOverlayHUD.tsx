@@ -15,7 +15,7 @@ export interface BoardOverlayHUDProps {
   capturedWhite: string[];
   capturedBlack: string[];
   webglError: string | null;
-  promotionPending: { from: Square; to: Square } | null;
+  promotionPending: { from: string; to: string } | null;
   status: string;
   setPromotionPending: (value: null) => void;
   onAttemptMove: (from: Square, to: Square, promotion?: string) => void;
