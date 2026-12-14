@@ -50,7 +50,7 @@ export function useLiveVoiceCoach({
 }: UseLiveVoiceCoachOptions) {
   const [liveConnected, setLiveConnected] = useState(false);
   const [liveConnecting, setLiveConnecting] = useState(false);
-  const [liveModel, setLiveModel] = useState<string>('gemini-3.8-live');
+  const [liveModel, setLiveModel] = useState<string>('gemini-4-live');
   const [liveError, setLiveError] = useState<string | null>(null);
   const [transcripts, setTranscripts] = useState<LiveVoiceMessage[]>([]);
 

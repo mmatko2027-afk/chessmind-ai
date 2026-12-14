@@ -2,7 +2,10 @@ import unittest
 from unittest.mock import Mock
 
 from backend.ai.errors import ProviderError
-from evals.run_eval import call_with_rate_limit_retry
+from evals.run_eval import (
+    RATE_LIMIT_RETRY_DELAY_SECONDS,
+    call_with_rate_limit_retry,
+)
 
 
 class EvalRetryTests(unittest.TestCase):
@@ -23,7 +26,7 @@ class EvalRetryTests(unittest.TestCase):
 
         self.assertEqual(result, {"answer": "ok"})
         self.assertEqual(request.call_count, 2)
-        sleep.assert_called_once_with(15.0)
+        sleep.assert_called_once_with(RATE_LIMIT_RETRY_DELAY_SECONDS)
 
     def test_does_not_retry_other_provider_errors(self) -> None:
         request = Mock(side_effect=ProviderError("auth_error", "Missing key", 401, False))

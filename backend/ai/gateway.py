@@ -101,6 +101,7 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
         "matches_stockfish": matches_stockfish,
         "answer_moves_valid": len(unverified_moves) == 0,
         "unverified_moves": unverified_moves,
+        "answer": answer_out,
     }
 class AIGateway:
     

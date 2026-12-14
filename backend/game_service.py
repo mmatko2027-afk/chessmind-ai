@@ -64,6 +64,13 @@ def _resolve_playstyle(raw: str) -> str:
         return random.choice(PLAYSTYLES)
     return raw if raw in PLAYSTYLES else "balanced"
 
+def _restore_game_board(game: dict[str, Any]) -> ChessBoard:
+    board = ChessBoard(game.get("initial_fen", START_FEN))
+
+    for move in game.get("moves", []):
+        board.push_uci(move["uci"])
+
+    return board
 
 def _sync_clocks_elapsed(game: dict[str, Any]) -> bool:
     """Віднімає витрачений час активного гравця. Повертає True, якщо час вичерпано."""
@@ -89,7 +96,7 @@ def _sync_clocks_elapsed(game: dict[str, Any]) -> bool:
     return False
 
 def serialize_game(g: dict[str, Any]) -> dict[str, Any]:
-    board = ChessBoard(g["fen"])
+    board = _restore_game_board(g)
     return {
         "game_id": g["game_id"],
         "status": g["status"],
@@ -403,7 +410,7 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
         _finalize_game(game, user_id, request_id)
         return serialize_game(game)
 
-    board = ChessBoard(game["fen"])
+    board = _restore_game_board(game)
     player_color = game["player_color"]
     if board.current_turn_name() != player_color:
         raise ValueError("Зараз черга ходу суперника.")

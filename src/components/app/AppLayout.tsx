@@ -512,7 +512,15 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
                   ? game.winner === game.player_color
                     ? 'Ви поставили мат супернику.'
                     : 'Суперник поставив мат.'
-                  : 'Пат або нічия за правилами шахів.'}
+                  : game.status === 'timeout'
+                    ? 'Час вичерпано.'
+                    : game.status === 'resigned'
+                      ? 'Партію завершено здачею.'
+                      : game.status === 'survival_over'
+                        ? 'Усі 3 життя вичерпано.'
+                        : game.status === 'stalemate'
+                          ? 'Пат. Нічия за правилами шахів.'
+                          : 'Нічия за правилами шахів.'}
               </p>
             </div>
 

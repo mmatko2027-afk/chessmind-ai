@@ -99,9 +99,24 @@ class UsersRepoMixin:
             with self._lock:
                 existing = self.find_user_by_email(norm_email)
                 if existing:
+                    if (
+                        auth_provider == "google"
+                        and existing.get("auth_provider") == "local"
+                        and not existing.get("email_verified")
+                    ):
+                        self._conn.execute(
+                            "UPDATE users SET password_hash = NULL WHERE user_id = ?",
+                            (existing["user_id"],),
+                        )
+                        self._conn.commit()
+                        existing = self.find_user_by_id(existing["user_id"])
+                        if not existing:
+                            raise RuntimeError("Не вдалося оновити локальний акаунт.")
+
                     next_hash = password_hash if password_hash is not None else existing.get("password_hash")
                     next_avatar = avatar_url if avatar_url is not None else existing.get("avatar_url")
                     next_verified = 1 if (email_verified or existing.get("email_verified")) else 0
+                    next_role = "admin" if existing.get("role") == "admin" else role
                     self._conn.execute(
                         """
                         UPDATE users
@@ -138,7 +153,7 @@ class UsersRepoMixin:
                         uid,
                         username.strip(),
                         norm_email,
-                        role,
+                        next_role,
                         auth_provider,
                         1 if email_verified else 0,
                         avatar_url,

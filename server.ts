@@ -298,9 +298,11 @@ async function startServer() {
     });
   });
 
-  // WebSocket 2: Gemini Live Voice Coach (server-side @google/genai, authorized via Python)
+    // WebSocket 2: Gemini Live Voice Coach (server-side @google/genai, authorized via Python)
   liveWss.on('connection', async (clientWs: WebSocket, req: http.IncomingMessage) => {
     const { headers } = extractWsAuthHeaders(req);
+    let userId = '';
+
     try {
       const authRes = await callPythonJson<{
         user?: { username?: string; user_id?: string };
@@ -310,13 +312,6 @@ async function startServer() {
         '/internal/ws/live/auth',
         headers,
       );
-
-      if (authRes.status !== 200 || !authRes.data.user) {
-        clientWs.close();
-        return;
-      }
-
-      const userId = authRes.data.user.user_id || '';
 
       if (authRes.status !== 200 || !authRes.data.user) {
         const message =
@@ -331,13 +326,19 @@ async function startServer() {
             message,
           }),
         );
+
         clientWs.close();
         return;
       }
 
-      const userId = authRes.data.user.user_id || '';
+      userId = authRes.data.user.user_id || '';
 
-      if (userId && activeLiveUsers.has(userId)) {
+      if (!userId) {
+        clientWs.close();
+        return;
+      }
+
+      if (activeLiveUsers.has(userId)) {
         clientWs.send(
           JSON.stringify({
             type: 'error',
@@ -345,35 +346,29 @@ async function startServer() {
             message: 'У вас уже відкрита активна голосова сесія.',
           }),
         );
+
         clientWs.close();
         return;
       }
 
-      if (userId) activeLiveUsers.add(userId);
-
-        clientWs.send(
-          JSON.stringify({
-            type: 'error',
-            code: authRes.status === 429 ? 'budget_exceeded' : 'unauthorized',
-            message,
-          }),
-        );
-        clientWs.close();
-        return;
-      }
+      activeLiveUsers.add(userId);
     } catch {
       clientWs.close();
       return;
     }
 
+    try {
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
+      activeLiveUsers.delete(userId);
+
       clientWs.send(
         JSON.stringify({
           type: 'error',
           message: 'GEMINI_API_KEY не налаштовано на сервері. Додайте ключ у Secrets для голосового режиму.',
         }),
       );
+
       clientWs.close();
       return;
     }
@@ -476,12 +471,15 @@ async function startServer() {
 
       clientWs.send(JSON.stringify({ type: 'ready', model: GEMINI_VOICE_MODEL }));
     } catch (err) {
+      activeLiveUsers.delete(userId);
+
       clientWs.send(
         JSON.stringify({
           type: 'error',
           message: `Не вдалося запустити Gemini Live: ${err instanceof Error ? err.message : 'error'}`,
         }),
       );
+
       clientWs.close();
       return;
     }
@@ -495,6 +493,8 @@ async function startServer() {
           fen?: string;
           level?: string;
           last_mistake?: string | null;
+          bestmove_san?: string | null;
+          eval?: number | null;
         };
         if (msg.type === 'audio' && msg.audio) {
           liveSession.sendRealtimeInput({
@@ -506,9 +506,24 @@ async function startServer() {
           const safeMistake = msg.last_mistake
             ? String(msg.last_mistake).replace(/[<>]/g, '').slice(0, 300)
             : '';
-          const ctxText = `Поточна позиція FEN: ${safeFen}. Рівень: ${safeLevel}.${
-            safeMistake ? ` Останнє зауваження Stockfish: ${safeMistake}` : ''
-          }`;
+          const safeBestMove = msg.bestmove_san
+            ? String(msg.bestmove_san).replace(/[<>]/g, '').slice(0, 20)
+            : 'невідомий';
+
+          const safeEval = typeof msg.eval === 'number'
+            ? msg.eval
+            : null;
+
+          const ctxText = `
+          Поточна позиція FEN: ${safeFen}.
+          Рівень гравця: ${safeLevel}.
+          Найкращий хід Stockfish: ${safeBestMove}.
+          Оцінка позиції: ${safeEval ?? 'невідома'}.
+          ${safeMistake ? `Зауваження Stockfish: ${safeMistake}` : ''}
+          Використовуй лише легальні шахові ходи.
+          Не вигадуй ходи.
+          Якщо даних недостатньо, скажи про це.
+          `;
           liveSession.sendRealtimeInput({ text: ctxText });
         }
       } catch {
@@ -517,35 +532,46 @@ async function startServer() {
     });
 
     clientWs.on('close', async () => {
-        if (sessionTimer) {
-          clearTimeout(sessionTimer);
-          sessionTimer = null;
-        }
+      if (sessionTimer) {
+        clearTimeout(sessionTimer);
+        sessionTimer = null;
+      }
 
-        try {
-          liveSession?.close();
-        } catch {
-          // Ignore close errors
-        }
+      try {
+        liveSession?.close();
+      } catch {
+        // Ignore close errors
+      }
 
-        const durationMs = sessionStartedAt
-          ? Date.now() - sessionStartedAt
-          : 0;
+      const durationMs = sessionStartedAt
+        ? Date.now() - sessionStartedAt
+        : 0;
 
-        try {
-          await callPythonJson(
-            'POST',
-            '/internal/ws/live/usage',
-            headers,
-            {
-              usageMetadata: sessionUsage,
-              duration_ms: durationMs,
-            },
-          );
-        } catch (error) {
-          console.error('[live] Failed to report session usage:', error);
-        }
-      });
+      try {
+        await callPythonJson(
+          'POST',
+          '/internal/ws/live/usage',
+          headers,
+          {
+            usageMetadata: sessionUsage,
+            duration_ms: durationMs,
+          },
+        );
+      } catch (error) {
+        console.error('[live] Failed to report session usage:', error);
+      } finally {
+        activeLiveUsers.delete(userId);
+      }
+    });
+    } catch (error) {
+      console.error('[live] Unexpected session error:', error);
+
+      if (clientWs.readyState === clientWs.OPEN) {
+        clientWs.close(1011, 'Live session error');
+      }
+
+      activeLiveUsers.delete(userId);
+    }
   });
 
   server.on('upgrade', (request, socket, head) => {

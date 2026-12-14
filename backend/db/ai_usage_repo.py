@@ -386,7 +386,7 @@ class AiUsageRepoMixin:
                     uid,
                     {
                         "user_id": uid,
-                        "username": e.get("username") or "Р“СЂР°РІРµС†СЊ",
+                        "username": e.get("username") or "Гравець",
                         "email": e.get("user_email") or "",
                         "requests": 0,
                         "total_tokens": 0,

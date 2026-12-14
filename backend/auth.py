@@ -308,12 +308,21 @@ def exchange_google_oauth_callback(
                 clear_state_cookie
             ]
 
-        role = "admin" if email == PRIMARY_ADMIN_EMAIL else "player"
-        name = (
-            PRIMARY_ADMIN_NAME
-            if role == "admin"
-            else str(profile.get("name") or email.split("@")[0]).strip()
+        existing_user = db.find_user_by_email(email)
+
+        role = (
+            "admin"
+            if email == PRIMARY_ADMIN_EMAIL
+            or (existing_user and existing_user.get("role") == "admin")
+            else "player"
         )
+
+        if email == PRIMARY_ADMIN_EMAIL:
+            name = PRIMARY_ADMIN_NAME
+        elif existing_user and existing_user.get("role") == "admin":
+            name = existing_user["username"]
+        else:
+            name = str(profile.get("name") or email.split("@")[0]).strip()
         user = db.upsert_user(
             username=name,
             email=email,

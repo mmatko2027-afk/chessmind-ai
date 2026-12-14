@@ -444,9 +444,8 @@ def main() -> int:
             combined = f"{answer}\n{suggestion}\n{suggested_move}"
             expected = case.get("expected_moves") or []
             expected_hit = bool(expected) and any(
-                normalize_move_token(str(move)) == normalize_move_token(suggested_move)
-                or str(move) in suggestion
-                or str(move) in answer
+                normalize_move_token(str(move))
+                == normalize_move_token(suggested_move)
                 for move in expected
             )
             forbidden = case.get("forbidden_text") or []
