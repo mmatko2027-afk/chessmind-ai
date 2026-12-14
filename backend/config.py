@@ -130,6 +130,8 @@ DEFAULT_QUOTAS: dict[str, Any] = {
     "monthly_request_limit": int(os.environ.get("MONTHLY_AI_REQUEST_LIMIT", "10000")),
     "monthly_budget_usd": float(os.environ.get("MONTHLY_AI_BUDGET_USD", "150.0")),
     "model_token_limit": int(os.environ.get("MODEL_TOKEN_LIMIT", "200000")),
+    "per_user_daily_request_limit": int(os.environ.get("PER_USER_DAILY_REQUEST_LIMIT", "40")),
+    "per_user_daily_budget_usd": float(os.environ.get("PER_USER_DAILY_BUDGET_USD", "0.50")),
 }
 
 ACCESS_TOKEN_TTL_SEC = 15 * 60

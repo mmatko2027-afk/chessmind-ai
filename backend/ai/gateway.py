@@ -4,6 +4,8 @@ import re
 import time
 from typing import Any
 
+from fastapi import routing
+
 from ..config import compute_token_cost
 from ..database import db
 from ..telemetry import update_active_models
@@ -141,26 +143,19 @@ class AIGateway:
         total_retries = 0
         last_err: ProviderError | None = None
         quotas = db.get_quotas()
-        q_status = db.get_quota_status()
         routing = db.get_routing_config()
 
-        daily_exhausted = (
-            q_status["daily_requests_remaining"] <= 0
-            or q_status["daily_budget_remaining"] <= 0
-        )
-        monthly_exhausted = (
-            q_status["monthly_requests_remaining"] <= 0
-            or q_status["monthly_budget_remaining"] <= 0
+        quota_ok, quota_msg = self.ensure_quota_available(
+            user["user_id"],
+            allow_fallback=auto_fallback,
         )
 
-        if daily_exhausted or monthly_exhausted:
-            msg = (
-                "Досягнуто денний ліміт AI-запитів або бюджету."
-                if daily_exhausted
-                else "Досягнуто місячний ліміт AI-запитів або бюджету."
-            )
+        if not quota_ok:
+            msg = quota_msg or "Досягнуто ліміт AI-запитів або бюджету."
+
             if not auto_fallback or not routing.get("allow_local_fallback", True):
                 raise ProviderError("budget_exceeded", msg, 429, False)
+
             chain = [("mock", "chessmind-mock")]
             switched_from = routing["primary_model"]
             fallback_reason = msg
@@ -303,12 +298,13 @@ class AIGateway:
                         }
                     )
 
-                    provider_manager.circuits.record_failure(
-                        ckey,
-                        err.message,
-                        int(routing.get("circuit_breaker_threshold", 3)),
-                        int(routing.get("circuit_breaker_cooldown_ms", 45000)),
-                    )
+                    if (ctx.get("simulate_error") or "none") == "none":
+                        provider_manager.circuits.record_failure(
+                            ckey,
+                            err.message,
+                            int(routing.get("circuit_breaker_threshold", 3)),
+                            int(routing.get("circuit_breaker_cooldown_ms", 45000)),
+                        )
 
                     if err.kind in ("rate_limit", "provider_unavailable") or not err.retryable:
                         break
