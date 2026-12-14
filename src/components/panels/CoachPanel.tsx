@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   Send,
   Sparkles,
@@ -11,6 +11,7 @@ import {
   GraduationCap,
 } from 'lucide-react';
 import { useLiveVoiceCoach } from '../../hooks/useLiveVoiceCoach';
+import { apiFetch } from '../../utils/authClient';
 import { getBeginnerInteractiveHint, type SelectedPieceInfo } from '../../utils/pieceGuides';
 import type {
   CoachResponse,
@@ -75,6 +76,10 @@ export function CoachPanel({
   userRole,
 }: CoachPanelProps) {
   const [question, setQuestion] = useState('');
+  const [isRecording, setIsRecording] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speechError, setSpeechError] = useState<string | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
   const sfEval = game?.engine_eval;
 
   const {
@@ -101,6 +106,90 @@ export function CoachPanel({
     if (!trimmed || coachLoading) return;
     setQuestion('');
     await onAskCoach(trimmed);
+  };
+
+  const handleToggleRecording = async () => {
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    setSpeechError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+          const result = String(reader.result || '');
+          const audioBase64 = result.includes(',') ? result.split(',', 2)[1] : '';
+          try {
+            const response = await apiFetch('/api/coach/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audio_base64: audioBase64,
+                mime_type: blob.type,
+              }),
+            });
+            const data = (await response.json()) as { text?: string; error?: { message?: string } };
+            if (!response.ok || !data.text) {
+              throw new Error(data.error?.message || 'Не вдалося розпізнати голос.');
+            }
+            setQuestion(data.text);
+          } catch (error) {
+            setSpeechError(error instanceof Error ? error.message : 'Не вдалося розпізнати голос.');
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      recorder.start();
+      setIsRecording(true);
+    } catch (error) {
+      setSpeechError(error instanceof Error ? error.message : 'Мікрофон недоступний.');
+      setIsRecording(false);
+    }
+  };
+
+  const handleSpeakAnswer = async () => {
+    if (!coachResponse?.answer) return;
+    setSpeechError(null);
+    setIsSpeaking(true);
+    try {
+      const response = await apiFetch('/api/coach/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: coachResponse.answer }),
+      });
+      const data = (await response.json()) as {
+        audio_base64?: string | null;
+        mime_type?: string;
+        fallback_tts?: boolean;
+        error?: { message?: string };
+      };
+      if (!response.ok) {
+        throw new Error(data.error?.message || 'Не вдалося озвучити відповідь.');
+      }
+      if (data.audio_base64 && data.mime_type) {
+        const audio = new Audio(`data:${data.mime_type};base64,${data.audio_base64}`);
+        await audio.play();
+      } else if (data.fallback_tts && 'speechSynthesis' in window) {
+        const utterance = new SpeechSynthesisUtterance(coachResponse.answer);
+        utterance.lang = 'uk-UA';
+        window.speechSynthesis.speak(utterance);
+      }
+    } catch (error) {
+      setSpeechError(error instanceof Error ? error.message : 'Не вдалося озвучити відповідь.');
+    } finally {
+      setIsSpeaking(false);
+    }
   };
 
   const evalNum =
@@ -414,6 +503,19 @@ export function CoachPanel({
 
         {/* Text question input */}
         <form onSubmit={handleSubmit} className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleRecording()}
+            disabled={coachLoading}
+            className={`px-3 py-2 rounded-lg border text-xs transition-colors ${
+              isRecording
+                ? 'border-red-400/60 text-red-300'
+                : 'border-white/10 text-slate-300 hover:border-[#D4A359]/60'
+            }`}
+            aria-label={isRecording ? 'Зупинити запис' : 'Записати голосове запитання'}
+          >
+            <Mic className="w-3.5 h-3.5" />
+          </button>
           <input
             type="text"
             value={question}
@@ -430,6 +532,10 @@ export function CoachPanel({
             <span>{coachLoading ? '...' : 'Запитати'}</span>
           </button>
         </form>
+
+        {speechError && (
+          <p className="text-[11px] text-red-300">{speechError}</p>
+        )}
 
         {userRole === 'admin' && (
           <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
@@ -464,6 +570,14 @@ export function CoachPanel({
               <p className="text-[11px] text-amber-300/90">{coachResponse.fallback_reason}</p>
             )}
             <p className="text-xs text-slate-100 leading-relaxed">{coachResponse.answer}</p>
+            <button
+              type="button"
+              onClick={() => void handleSpeakAnswer()}
+              disabled={isSpeaking}
+              className="text-[11px] text-[#D4A359] hover:text-[#DFB26B] disabled:opacity-50"
+            >
+              {isSpeaking ? 'Озвучення...' : 'Озвучити відповідь'}
+            </button>
             <div className="pt-2 border-t border-white/[0.06] text-xs text-slate-300 leading-relaxed">
               <span className="text-emerald-400 font-medium">Порада: </span>
               {coachResponse.suggestion}

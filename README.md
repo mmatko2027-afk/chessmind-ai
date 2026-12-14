@@ -69,6 +69,7 @@
    Обов'язково задайте:
    - `JWT_SECRET` — постійний секретний ключ для підпису JWT-токенів (мінімум 32 символи). Не змінюйте його між перезапусками сервера, інакше користувачам доведеться авторизуватися повторно.
    - `ADMIN_LOGIN_SECRET` — секрет для входу адміністратора (мінімум 32 символи).
+   - `ADMIN_EMAIL` — валідна адреса головного адміністратора. Без неї Python-бекенд завершується з кодом 78.
    - `GEMINI_API_KEY` — ключ Gemini API, якщо потрібні зовнішні AI-відповіді.
 
 5. **Запустіть проєкт у режимі розробки:**
@@ -158,6 +159,7 @@ npm run build
 Перед запуском налаштуйте обов'язкові змінні середовища:
 - `JWT_SECRET` — постійний секретний ключ довжиною щонайменше 32 символи.
 - `ADMIN_LOGIN_SECRET` — секрет доступу адміністратора довжиною щонайменше 32 символи.
+- `ADMIN_EMAIL` — валідна адреса головного адміністратора.
 
 Значення `JWT_SECRET` має залишатися незмінним між перезапусками сервера, інакше раніше видані JWT-токени стануть недійсними.
 
@@ -180,6 +182,7 @@ FROM node:22-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
+    python3-fastapi \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -191,9 +194,17 @@ COPY . .
 
 RUN npm run build
 
+RUN mkdir -p /app/data && chown node:node /app/data
+
 ENV NODE_ENV=production
+ENV CHESSMIND_DB_PATH=/app/data/chessmind.db
 
 EXPOSE 3000
+VOLUME ["/app/data"]
+
+USER node
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 
 CMD ["npm", "start"]
 ```
@@ -212,6 +223,7 @@ docker run -d \
   -p 3000:3000 \
   -e JWT_SECRET="your-jwt-secret-at-least-32-characters" \
   -e ADMIN_LOGIN_SECRET="your-admin-secret-at-least-32-characters" \
+  -e ADMIN_EMAIL="admin@example.com" \
   -e GEMINI_API_KEY="your-gemini-api-key" \
   chessmind:latest
 ```

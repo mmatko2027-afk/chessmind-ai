@@ -157,6 +157,7 @@ async function callPythonJson<T>(
   return new Promise((resolve, reject) => {
     const reqHeaders: http.OutgoingHttpHeaders = { ...headers };
     reqHeaders['x-internal-secret'] = INTERNAL_BRIDGE_SECRET;
+    reqHeaders['x-requested-with'] = 'XMLHttpRequest';
     if (payload !== undefined) {
       reqHeaders['content-type'] = 'application/json';
       reqHeaders['content-length'] = Buffer.byteLength(payload);
@@ -245,7 +246,7 @@ function sanitizeLiveFen(value: unknown): string {
     board.split('/').length === 8 &&
     board.split('/').every((rank) => {
       const expanded = rank.replace(/[1-8]/g, (digit) => '1'.repeat(Number(digit)));
-      return expanded.length === 8 && /^[prnbqkPRNBQK]+$/.test(expanded);
+      return expanded.length === 8 && /^[prnbqkPRNBQK1]+$/.test(expanded);
     });
   const castlingValid =
     castling === '-' ||
@@ -371,18 +372,40 @@ async function startServer() {
       try {
         const msg = JSON.parse(raw.toString()) as { type?: string; move?: string };
         if (msg.type === 'sync') {
-          const syncRes = await callPythonJson<{ game?: unknown }>(
+          const syncRes = await callPythonJson<{
+            game?: unknown;
+            error?: { kind?: string; message?: string };
+          }>(
             'GET',
             `/internal/ws/auth?game_id=${encodeURIComponent(gameId)}`,
             headers,
           );
           if (syncRes.status === 200 && syncRes.data.game) {
             ws.send(JSON.stringify({ type: 'game_state', payload: syncRes.data.game }));
+          } else {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                payload: {
+                  kind: liveErrorCode(
+                    syncRes.status,
+                    syncRes.data.error?.kind || 'sync_failed',
+                  ),
+                  message:
+                    syncRes.data.error?.message ||
+                    'Не вдалося синхронізувати партію.',
+                  retryable: syncRes.status >= 500 || syncRes.status === 429,
+                  request_id: '-',
+                },
+              }),
+            );
           }
         } else if (msg.type === 'make_move' && msg.move) {
           const move = String(msg.move).trim().slice(0, 16);
           if (!move) return;
-          const mvRes = await callPythonJson<{ error?: unknown }>(
+          const mvRes = await callPythonJson<{
+            error?: { kind?: string; message?: string; retryable?: boolean };
+          }>(
             'POST',
             `/internal/ws/games/${encodeURIComponent(gameId)}/move`,
             headers,
@@ -394,10 +417,16 @@ async function startServer() {
             ws.send(
               JSON.stringify({
                 type: 'error',
-                payload: mvRes.data.error || {
-                  kind: 'move_failed',
-                  message: 'Не вдалося виконати хід.',
-                  retryable: false,
+                payload: {
+                  kind:
+                    mvRes.data.error?.kind ||
+                    liveErrorCode(mvRes.status, 'move_failed'),
+                  message:
+                    mvRes.data.error?.message ||
+                    'Не вдалося виконати хід.',
+                  retryable:
+                    mvRes.data.error?.retryable ??
+                    (mvRes.status >= 500 || mvRes.status === 429),
                   request_id: '-',
                 },
               }),

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from backend.ai.coach_service import ai_gateway, chess_service, orchestrator
 from backend.ai.gateway import validate_coach_suggestion
 from backend.ai.prompts import build_coach_user_prompt, parse_structured_coach_json
+from backend.ai.speech import speak_text, transcribe_audio
 from backend.chess_core import ChessBoard, START_FEN
 
 
@@ -54,6 +55,41 @@ class CoachContextTests(unittest.TestCase):
         self.assertEqual(result["coach"]["suggested_move"], "e4")
         self.assertIn("Stockfish 19", result["coach"]["answer"])
 
+    def test_prepare_context_uses_last_evaluated_player_move(self) -> None:
+        moves = [
+            {"san": "e4", "uci": "e2e4", "color": "white", "quality": None},
+            {
+                "san": "e5",
+                "uci": "e7e5",
+                "color": "black",
+                "quality": "good",
+                "cp_loss": 10,
+                "eval_cp": 20,
+                "bestmove": "e7e5",
+            },
+        ]
+        with patch(
+            "backend.ai.coach_service.evaluate_position",
+            return_value={
+                "bestmove": "g1f3",
+                "evaluation": 0.2,
+                "mate": None,
+                "depth": 10,
+                "source": "stockfish-19-local",
+            },
+        ):
+            context, _ = orchestrator.prepare_context(
+                fen=START_FEN,
+                level="intermediate",
+                question="Останній хід?",
+                mode="explain",
+                moves=moves,
+                initial_fen=START_FEN,
+            )
+
+        self.assertEqual(context["last_move_eval"]["san"], "e5")
+        self.assertEqual(context["last_move_eval"]["quality"], "good")
+
     def test_text_explanation_still_uses_ai_gateway(self) -> None:
         context = {"fen": START_FEN, "level": "intermediate", "mode": "explain"}
         expected = {"answer": "Test answer", "suggestion": "Test suggestion"}
@@ -76,6 +112,43 @@ class CoachContextTests(unittest.TestCase):
 
         self.assertEqual(result, expected)
         generate.assert_called_once()
+
+    def test_speech_helpers_use_gemini_and_return_structured_results(self) -> None:
+        user = {"user_id": "test", "email": "test@example.test", "username": "Test"}
+
+        def run_speech_task(**kwargs):
+            result = kwargs["call_fn"]()
+            result["latency_ms"] = 1
+            return result
+
+        with (
+            patch("backend.ai.speech.get_gemini_api_key", return_value="test-key"),
+            patch(
+                "backend.ai.speech._post_gemini",
+                side_effect=[
+                    {
+                        "candidates": [{"content": {"parts": [{"text": "Як краще розвинути коня?"}]}}],
+                        "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
+                    },
+                    {
+                        "candidates": [{"content": {"parts": [{"inlineData": {"data": "AAAA", "mimeType": "audio/wav"}}]}}],
+                        "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3},
+                    },
+                ],
+            ),
+            patch.object(ai_gateway, "run_speech_task", side_effect=run_speech_task),
+        ):
+            transcription = transcribe_audio(
+                audio_base64="AAAA",
+                mime_type="audio/webm",
+                user=user,
+                request_id="stt-test",
+            )
+            speech = speak_text(text="План розвитку.", user=user, request_id="tts-test")
+
+        self.assertEqual(transcription["text"], "Як краще розвинути коня?")
+        self.assertEqual(speech["audio_base64"], "AAAA")
+        self.assertEqual(speech["mime_type"], "audio/wav")
 
 
 class CoachSuggestionValidationTests(unittest.TestCase):
@@ -141,6 +214,18 @@ class CoachSuggestionValidationTests(unittest.TestCase):
         self.assertEqual(result["suggested_move"], "Ra8#")
         self.assertTrue(result["suggestion_valid"])
         self.assertTrue(result["matches_stockfish"])
+
+    def test_plain_coordinate_is_unverified_when_presented_as_a_move(self) -> None:
+        result = validate_coach_suggestion(
+            {
+                "answer": "Зіграйте e5.",
+                "suggestion": "Розгляньте хід e5.",
+                "suggested_move": "Qxf7",
+            },
+            self.context,
+        )
+        self.assertFalse(result["answer_moves_valid"])
+        self.assertIn("e5", result["unverified_moves"])
 
 
 class CoachResponseParsingTests(unittest.TestCase):

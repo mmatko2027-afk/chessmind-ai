@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from backend.ai.errors import ProviderError
 from backend.ai.gateway import AIGateway, validate_coach_suggestion
+from backend.analysis_service import game_analysis_service
 from backend.auth import (
     REFRESH_COOKIE_NAME,
     hash_token,
@@ -18,7 +19,11 @@ from backend.auth import (
 from backend.config import PRIMARY_ADMIN_EMAIL
 from backend.database import Database
 from backend.game_service import apply_player_move, create_game, resign_game
-from backend.routes.auth_routes import handle_auth_routes
+from backend.routes.auth_routes import (
+    _login_attempts,
+    _login_rate_lock,
+    handle_auth_routes,
+)
 from backend.routes.coach_routes import MAX_QUESTION_CHARS, handle_coach_routes
 
 
@@ -30,6 +35,7 @@ class FakeHandler:
         self.status_code: int | None = None
         self.payload: dict | None = None
         self.cookies: list[str] = []
+        self.client_address = ("127.0.0.1", 0)
 
     def _headers_dict(self) -> dict[str, str]:
         return dict(self._headers)
@@ -73,6 +79,7 @@ class SecurityAndGameTests(unittest.TestCase):
             patch("backend.routes.coach_routes.db", self.database),
             patch("backend.game_service.db", self.database),
             patch("backend.ai.gateway.db", self.database),
+            patch("backend.analysis_service.db", self.database),
         ]
         for p in self.db_patches:
             p.start()
@@ -145,6 +152,28 @@ class SecurityAndGameTests(unittest.TestCase):
         handle_auth_routes(h3, "POST", "/api/auth/refresh", {}, None, "req-3")
         self.assertEqual(h3.status_code, 401)
         self.assertEqual(h3.payload["error"]["kind"], "expired_refresh")
+
+    def test_login_rate_limit_uses_forwarded_client_ip(self) -> None:
+        self._make_user(email="rate@example.test")
+        self._make_user(email="other-rate@example.test")
+        with _login_rate_lock:
+            _login_attempts.clear()
+
+        for _ in range(5):
+            handler = FakeHandler(
+                body={"email": "rate@example.test", "password": "wrong"},
+                headers={"x-forwarded-for": "1.2.3.4"},
+            )
+            handle_auth_routes(handler, "POST", "/api/auth/login", {}, None, "req-rate")
+            self.assertEqual(handler.status_code, 401)
+
+        other_ip = FakeHandler(
+            body={"email": "other-rate@example.test", "password": "wrong"},
+            headers={"x-forwarded-for": "5.6.7.8"},
+        )
+        handle_auth_routes(other_ip, "POST", "/api/auth/login", {}, None, "req-other")
+        self.assertEqual(other_ip.status_code, 401)
+        self.assertEqual(other_ip.payload["error"]["kind"], "invalid_credentials")
 
     def test_verify_admin_secret_and_admin_login(self) -> None:
         with patch("backend.auth.get_admin_login_secret", return_value="short"):
@@ -367,3 +396,17 @@ class SecurityAndGameTests(unittest.TestCase):
 
         mock_enq.assert_called_once()
         self.assertEqual(mock_enq.call_args.kwargs["initial_fen"], custom_fen)
+
+    def test_force_analysis_is_forwarded_to_background_job(self) -> None:
+        with patch.object(game_analysis_service._executor, "submit") as submit:
+            job = game_analysis_service.enqueue_analysis(
+                game_id="force-test",
+                owner_id="owner",
+                moves=[],
+                player_color="white",
+                force=True,
+                request_id="force-test",
+            )
+
+        self.assertEqual(job["status"], "pending")
+        self.assertTrue(submit.call_args.kwargs["force"])

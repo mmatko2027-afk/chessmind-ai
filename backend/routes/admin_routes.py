@@ -49,12 +49,6 @@ def handle_admin_routes(handler, method: str, path: str, qs: dict[str, list[str]
             )
             return True
         if path == "/api/telemetry/stream" and method == "GET":
-            handler.send_response(200)
-            handler.send_header("Content-Type", "text/event-stream")
-            handler.send_header("Cache-Control", "no-cache")
-            handler.send_header("Connection", "keep-alive")
-            handler.send_header("X-Request-ID", req_id)
-            handler.end_headers()
             try:
                 q = register_sse_client()
             except RuntimeError:
@@ -66,6 +60,12 @@ def handle_admin_routes(handler, method: str, path: str, qs: dict[str, list[str]
                     retryable=True,
                 )
                 return True
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.send_header("Cache-Control", "no-cache")
+            handler.send_header("Connection", "keep-alive")
+            handler.send_header("X-Request-ID", req_id)
+            handler.end_headers()
             try:
                 # Send initial heartbeat comment
                 handler.wfile.write(b": connected\n\n")

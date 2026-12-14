@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from itertools import chain
 import re
 import time
 from typing import Any

@@ -1,12 +1,7 @@
 import json
-from random import choices
-import re
-import time
-import threading
 from typing import Any
 import urllib.error
 import urllib.request
-import backend
 from backend.ai.circuit_breaker import CircuitBreakerRegistry
 from backend.ai.prompts import (
     COACH_RESPONSE_SCHEMA,
@@ -20,7 +15,6 @@ from backend.config import (
     get_openai_api_key,
     get_anthropic_api_key,
 )
-from backend.database import db
 from backend.ai.errors import ProviderError
 
 class AIProviderManager:
