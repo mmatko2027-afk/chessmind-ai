@@ -160,6 +160,10 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
     else:
         suggestion_valid = True
 
+    if not suggestion_valid:
+        selected_move = None
+        suggestion_text = "No verified legal move recommendation is available for this position."
+
     matches_stockfish = bool(
         ctx.get("evaluation_source") == "stockfish"
         and
@@ -170,7 +174,14 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
     )
 
     answer_out = str(res.get("answer") or "")
-    if unverified_moves and (selected_move or best_legal_move):
+    if unverified_moves:
+        suggestion_valid = False
+        selected_move = None
+        matches_stockfish = False
+        suggestion_text = "No verified legal move recommendation is available for this position."
+    if not suggestion_valid:
+        answer_out = "I could not verify a legal move recommendation for this position."
+    if unverified_moves and suggestion_valid and (selected_move or best_legal_move):
         answer_out = (
             f"{answer_out} (Увага: згадані ходи "
             f"{', '.join(unverified_moves)} не підтверджені в цій позиції. "
@@ -181,7 +192,7 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
     return {
         **res,
         "suggestion": suggestion_text,
-        "suggested_move": selected_move or str(res.get("suggested_move") or "").strip(),
+        "suggested_move": selected_move or "",
         "suggestion_valid": suggestion_valid,
         "matches_stockfish": matches_stockfish,
         "answer_moves_valid": len(unverified_moves) == 0,

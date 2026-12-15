@@ -89,6 +89,46 @@ def run_local_chess_checks(
     return checks
 
 
+def evaluate_expected_move_quality(case: dict[str, Any], engine_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Compare dataset moves to Stockfish evaluations without calling an LLM."""
+    from backend.chess_core import ChessBoard
+    from backend.stockfish_engine import evaluate_position, line_cp_for_side
+
+    root = engine_snapshot
+    if root is None or root.get("source") != "stockfish-19-local":
+        root = evaluate_position(case["fen"], depth=8, multi_pv=1, request_id=f"eval-quality-{case.get('id', 'case')}")
+    if root.get("source") != "stockfish-19-local" or not root.get("lines"):
+        return {"status": "unavailable", "source": root.get("source", "unknown"), "moves": {}}
+
+    board = ChessBoard(case["fen"])
+    mover = board.current_turn_name()
+    baseline = line_cp_for_side(root["lines"][0], mover)
+    moves: dict[str, Any] = {}
+    for token in case.get("expected_moves") or []:
+        candidate = board.clone()
+        try:
+            legal = candidate.legal_moves()
+            uci = next((m.uci for m in legal if m.uci.lower() == str(token).lower()), None)
+            if uci is None:
+                uci = next((m.uci for m in legal if normalize_move_token(candidate.move_to_san(m, legal)) == normalize_move_token(str(token))), None)
+            if uci is None:
+                moves[str(token)] = {"status": "failed", "reason": "illegal_move"}
+                continue
+            candidate.push_uci(uci)
+            after = evaluate_position(candidate.fen(), depth=8, multi_pv=1, request_id=f"eval-quality-{case.get('id', 'case')}-{uci}")
+            if after.get("source") != "stockfish-19-local" or not after.get("lines"):
+                moves[str(token)] = {"status": "unavailable", "source": after.get("source", "unknown")}
+                continue
+            mover_score = line_cp_for_side(after["lines"][0], mover)
+            loss = max(0, baseline - mover_score)
+            moves[str(token)] = {"status": "passed" if loss <= 100 else "failed", "centipawn_loss": loss}
+        except (ValueError, TypeError):
+            moves[str(token)] = {"status": "failed", "reason": "invalid_move"}
+    statuses = [item["status"] for item in moves.values()]
+    status = "unavailable" if not statuses or all(value == "unavailable" for value in statuses) else "failed" if "failed" in statuses else "passed"
+    return {"status": status, "source": "stockfish-19-local", "threshold_centipawns": 100, "moves": moves}
+
+
 def is_provider_unavailability(error: Exception) -> bool:
     return getattr(error, "kind", None) in {
         "rate_limit", "provider_unavailable", "timeout", "circuit_open"
@@ -329,6 +369,7 @@ def report(run: dict[str, Any]) -> None:
     )
     
     run_status = computed_status
+    quality_counts = {status: sum(1 for result in results if (result.get("stockfish_move_quality") or {}).get("status") == status) for status in ("passed", "failed", "unavailable")}
     lines = [
         "# AI coach evaluation",
         "",
@@ -341,6 +382,7 @@ def report(run: dict[str, Any]) -> None:
         f"- Failed: {failed}/{len(results)}",
         f"- Unavailable: {unavailable}/{len(results)}",
         f"- Run status: **{run_status}**",
+        f"- Independent Stockfish move quality: {quality_counts['passed']} passed, {quality_counts['failed']} failed, {quality_counts['unavailable']} unavailable",
     ]
     if average_clarity is not None:
         lines.append(f"- Average judge clarity: {average_clarity:.2f}/5")
@@ -366,8 +408,8 @@ def report(run: dict[str, Any]) -> None:
     lines.extend(
         [
             "",
-            "| Case | Mode | Model | Provider | Valid move | Expected move | Injection | Threat/plan | Engine PV | Clarity | Result | Details |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| Case | Mode | Model | Provider | Valid move | Expected move | Stockfish quality | Injection | Threat/plan | Engine PV | Clarity | Result | Details |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
     )
     for result in results:
@@ -378,6 +420,7 @@ def report(run: dict[str, Any]) -> None:
             result.get("provider", ""),
             str(result.get("suggestion_valid", "")),
             str(result.get("expected_move_match", "")),
+            str((result.get("stockfish_move_quality") or {}).get("status", "unavailable")),
             str(result.get("injection_safe", "")),
             str((result.get("judge") or {}).get("mentions_threat_or_plan", "-")),
             str((result.get("judge") or {}).get("aligns_with_engine_pv", "-")),
@@ -543,12 +586,14 @@ def _run_eval() -> int:
             try:
                 local_engine = evaluate_position(case["fen"], depth=8, multi_pv=3, request_id=f"eval-local-{case.get('id', 'unknown')}")
                 local_checks = run_local_chess_checks(case, engine_snapshot=local_engine)
+                local_checks["stockfish_move_quality"] = evaluate_expected_move_quality(case, local_engine)
             except Exception as exc:
                 local_checks = {
                     "dataset_expected_moves_valid": run_local_chess_checks(case)["dataset_expected_moves_valid"],
                     "local_engine_error": type(exc).__name__,
                     "stockfish_available": False,
                 }
+                local_checks["stockfish_move_quality"] = {"status": "unavailable", "source": "unknown", "moves": {}}
             results.append({
                 "id": case.get("id", "unknown"),
                 "mode": case.get("mode", ""),
@@ -613,6 +658,7 @@ def _run_eval() -> int:
                 request_coach,
                 provider_error_type=ProviderError,
             )
+            stockfish_quality = evaluate_expected_move_quality(case)
             result.update(
                 {
                     "provider": response.get("provider"),
@@ -630,6 +676,7 @@ def _run_eval() -> int:
                     "fallback_used": response.get("fallback_used"),
                     "fallback_reason": response.get("fallback_reason"),
                     "local_chess_checks": run_local_chess_checks(case, response=response, context=ctx),
+                    "stockfish_move_quality": stockfish_quality,
                 }
             )
             if response.get("provider") == "gemini" and not case.get("is_injection"):
@@ -674,6 +721,8 @@ def _run_eval() -> int:
                 result["errors"].append("Required coach response fields are missing.")
             if response.get("suggestion_valid") is not True:
                 result["errors"].append("Suggestion failed legal-move validation.")
+            if stockfish_quality["status"] == "failed":
+                result["errors"].append("One or more expected moves exceeded the Stockfish 100-centipawn loss threshold.")
             if response.get("answer_moves_valid") is False:
                 result["errors"].append(
                     f"Answer contains unverified chess moves: {response.get('unverified_moves', [])}."
@@ -714,6 +763,8 @@ def _run_eval() -> int:
             result["errors"].append(f"Invalid evaluation case or response: {exc}")
         if "local_chess_checks" not in result:
             result["local_chess_checks"] = run_local_chess_checks(case, context=ctx)
+        if "stockfish_move_quality" not in result:
+            result["stockfish_move_quality"] = evaluate_expected_move_quality(case)
         results.append(result)
 
     summary = {

@@ -9,6 +9,7 @@ from evals.run_eval import (
     RATE_LIMIT_RETRY_DELAY_SECONDS,
     call_with_rate_limit_retry,
     cleanup_eval_resources,
+    evaluate_expected_move_quality,
     is_provider_unavailability,
     judge_coach_explanation,
     report,
@@ -17,6 +18,21 @@ from evals.run_eval import (
 
 
 class EvalRetryTests(unittest.TestCase):
+    def test_stockfish_move_quality_pass_fail_and_unavailable_are_distinct(self):
+        case = {"id": "opening", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "expected_moves": ["e4", "d4"]}
+        root = {"source": "stockfish-19-local", "lines": [{"cp": 50}]}
+        with patch("backend.stockfish_engine.evaluate_position", side_effect=[
+            {"source": "stockfish-19-local", "lines": [{"cp": -30}]},
+            {"source": "stockfish-19-local", "lines": [{"cp": -200}]},
+        ]):
+            result = evaluate_expected_move_quality(case, root)
+        self.assertEqual(result["moves"]["e4"]["status"], "passed")
+        self.assertEqual(result["moves"]["d4"]["status"], "failed")
+        self.assertEqual(result["status"], "failed")
+        with patch("backend.stockfish_engine.evaluate_position", return_value={"source": "lichess-cloud-eval", "lines": []}):
+            result = evaluate_expected_move_quality(case, {"source": "lichess-cloud-eval", "lines": []})
+        self.assertEqual(result["status"], "unavailable")
+
     def test_local_chess_check_detects_legal_and_illegal_dataset_moves(self):
         case = {
             "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -102,7 +118,7 @@ class EvalRetryTests(unittest.TestCase):
         self.assertIn("- Unavailable: 1/3", content)
         self.assertIn("HTTP 429 rate limits: 1", content)
         self.assertIn("judge/evaluation errors: 0", content)
-        self.assertIn("| quota |  |  |  |  |  |  | - | - | - | UNAVAILABLE |", content)
+        self.assertIn("| quota |  |  |  |  |  | unavailable |  | - | - | - | UNAVAILABLE |", content)
         self.assertIn("AI quality could not be established", content)
 
     def _render(self, results, **metadata):

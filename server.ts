@@ -40,7 +40,13 @@ const API_RATE_LIMITS = {
   expensive: { limit: configuredPositiveInteger('API_EXPENSIVE_RATE_LIMIT', 20), windowMs: configuredPositiveInteger('API_EXPENSIVE_RATE_WINDOW_MS', 60_000) },
 } as const;
 const WS_MESSAGE_RATE_LIMIT = configuredPositiveInteger('WS_MESSAGE_RATE_LIMIT', 40);
+const WS_LIVE_AUDIO_SESSION_LIMIT = configuredPositiveInteger('WS_LIVE_AUDIO_SESSION_LIMIT', 900);
+const WS_LIVE_AUDIO_IP_LIMIT = configuredPositiveInteger('WS_LIVE_AUDIO_IP_LIMIT', 1800);
+const WS_LIVE_CONTROL_SESSION_LIMIT = configuredPositiveInteger('WS_LIVE_CONTROL_SESSION_LIMIT', 60);
+const WS_LIVE_CONTROL_IP_LIMIT = configuredPositiveInteger('WS_LIVE_CONTROL_IP_LIMIT', 240);
+const MAX_LIVE_FRAME_BYTES = 512 * 1024;
 const wsMessageRates = new Map<string, RateLimitEntry>();
+const wsLiveRates = new Map<string, RateLimitEntry>();
 
 let pythonProc: ChildProcess | null = null;
 let restartAttempts = 0;
@@ -371,8 +377,8 @@ async function startServer() {
       protocols.has('chessmind') ? 'chessmind' : false,
   };
 
-  const gameWss = new WebSocketServer(wsOptions);
-  const liveWss = new WebSocketServer(wsOptions);
+  const gameWss = new WebSocketServer({ ...wsOptions, maxPayload: 64 * 1024 });
+  const liveWss = new WebSocketServer({ ...wsOptions, maxPayload: MAX_LIVE_FRAME_BYTES });
 
   // WebSocket 1: Chess Moves -> bridged to authoritative Python backend
   gameWss.on('connection', async (ws: WebSocket, req: http.IncomingMessage) => {
@@ -437,6 +443,8 @@ async function startServer() {
 
     ws.on('message', async (raw) => {
       const rateKey = req.socket.remoteAddress || 'unknown';
+      const rawLength = typeof raw === 'string' ? Buffer.byteLength(raw) : Buffer.isBuffer(raw) ? raw.length : Array.isArray(raw) ? Buffer.concat(raw).length : Buffer.from(raw).length;
+      if (rawLength > 64 * 1024) { ws.close(1009, 'Message too large'); return; }
       if (!consumeRateLimit(wsMessageRates, rateKey, WS_MESSAGE_RATE_LIMIT, 60_000).allowed) {
         ws.close(1008, 'Message rate limit exceeded');
         return;
@@ -524,6 +532,7 @@ async function startServer() {
     const liveReservationId = crypto.randomUUID();
     let liveReservationAcquired = false;
     let liveUsageKnown = false;
+    let liveUsageUnavailable = false;
     let liveInputAudioBytes = 0;
     let liveOutputAudioBytes = 0;
     let activeGameId: string | null = null;
@@ -534,13 +543,27 @@ async function startServer() {
     const queuedMessages: Buffer[] = [];
     let handleLiveMessage: ((raw: Buffer) => void) | null = null;
     const rateKey = req.socket.remoteAddress || 'unknown';
+    const sessionRateKey = `${rateKey}:${crypto.randomUUID()}`;
     clientWs.on('message', (raw) => {
-      if (!consumeRateLimit(wsMessageRates, rateKey, WS_MESSAGE_RATE_LIMIT, 60_000).allowed) {
-        clientWs.close(1008, 'Message rate limit exceeded'); return;
-      }
       const frame = typeof raw === 'string'
         ? Buffer.from(raw)
         : Buffer.concat(Array.isArray(raw) ? raw : [Buffer.from(raw as ArrayBuffer)]);
+      if (frame.length > MAX_LIVE_FRAME_BYTES) { clientWs.close(1009, 'Message too large'); return; }
+      let type = '';
+      try { type = (JSON.parse(frame.toString()) as { type?: string }).type || ''; } catch { clientWs.close(1007, 'Invalid message'); return; }
+      if (type === 'audio') {
+        if (!consumeRateLimit(wsLiveRates, `session:${sessionRateKey}`, WS_LIVE_AUDIO_SESSION_LIMIT, 60_000).allowed ||
+            !consumeRateLimit(wsLiveRates, `ip:${rateKey}`, WS_LIVE_AUDIO_IP_LIMIT, 60_000).allowed) {
+          clientWs.close(1008, 'Audio rate limit exceeded'); return;
+        }
+      } else if (type === 'context') {
+        if (!consumeRateLimit(wsLiveRates, `control-session:${sessionRateKey}`, WS_LIVE_CONTROL_SESSION_LIMIT, 60_000).allowed ||
+            !consumeRateLimit(wsLiveRates, `control-ip:${rateKey}`, WS_LIVE_CONTROL_IP_LIMIT, 60_000).allowed) {
+          clientWs.close(1008, 'Control message rate limit exceeded'); return;
+        }
+      } else if (!consumeRateLimit(wsMessageRates, `live:${rateKey}`, WS_MESSAGE_RATE_LIMIT, 60_000).allowed) {
+        clientWs.close(1008, 'Message rate limit exceeded'); return;
+      }
       if (handleLiveMessage) handleLiveMessage(frame);
       else if (queuedMessages.length < 8) queuedMessages.push(frame);
     });
@@ -583,7 +606,14 @@ async function startServer() {
       }
       if (!liveReservationAcquired) return;
       try {
-        if (liveUsageKnown) {
+        if (liveUsageUnavailable) {
+          await callPythonJson('POST', '/internal/ws/live/usage', headers, {
+            session_id: liveReservationId,
+            usageMetadata: sessionUsage,
+            usage_basis: 'unavailable',
+            duration_ms: sessionStartedAt ? Date.now() - sessionStartedAt : 0,
+          });
+        } else if (liveUsageKnown) {
           const result = await callPythonJson('POST', '/internal/ws/live/usage', headers, {
             session_id: liveReservationId,
             usageMetadata: sessionUsage,
@@ -598,7 +628,7 @@ async function startServer() {
           await callPythonJson('POST', '/internal/ws/live/usage', headers, {
             session_id: liveReservationId,
             usageMetadata: {},
-            usage_basis: 'estimated',
+            usage_basis: 'unavailable',
             duration_ms: sessionStartedAt ? Date.now() - sessionStartedAt : 0,
           });
         } else {
@@ -725,7 +755,14 @@ async function startServer() {
               const usage = message.usageMetadata as unknown as { promptTokensDetails?: Array<{ modality?: string; tokenCount?: number }>; responseTokensDetails?: Array<{ modality?: string; tokenCount?: number }> };
               const modalityTokens = (items: Array<{ modality?: string; tokenCount?: number }> | undefined, modality: string) =>
                 (items || []).filter((item) => item.modality?.toLowerCase().includes(modality)).reduce((sum, item) => sum + (item.tokenCount || 0), 0);
-              liveUsageKnown = Boolean(usage.promptTokensDetails?.length || usage.responseTokensDetails?.length);
+              const hasModalityCount = (items: Array<{ modality?: string; tokenCount?: number }> | undefined, modality: string) =>
+                Boolean(items?.some((item) => item.modality?.toLowerCase().includes(modality) && Number.isFinite(item.tokenCount)));
+              const hasProviderModalityCounts = hasModalityCount(usage.promptTokensDetails, 'audio') &&
+                hasModalityCount(usage.promptTokensDetails, 'text') &&
+                hasModalityCount(usage.responseTokensDetails, 'audio') &&
+                hasModalityCount(usage.responseTokensDetails, 'text');
+              liveUsageKnown = liveUsageKnown || hasProviderModalityCounts;
+              if (!hasProviderModalityCounts) liveUsageUnavailable = true;
               pendingTurnUsage = {
                 input_audio_tokens: modalityTokens(usage.promptTokensDetails, 'audio'),
                 input_text_tokens: modalityTokens(usage.promptTokensDetails, 'text'),
@@ -734,6 +771,16 @@ async function startServer() {
               };
             }
             const content = message.serverContent;
+            if (content?.turnComplete && !message.usageMetadata) liveUsageUnavailable = true;
+            if (content?.turnComplete && liveUsageUnavailable) {
+              if (pendingTurnUsage) {
+                for (const key of Object.keys(sessionUsage) as (keyof typeof sessionUsage)[]) sessionUsage[key] += pendingTurnUsage[key];
+                pendingTurnUsage = null;
+              }
+              sendLiveError('usage_unavailable', 'Provider usage was unavailable; the session is being stopped and its reserved quota will be charged conservatively.');
+              closeSession();
+              clientWs.close(1011, 'Provider usage unavailable');
+            }
             if (content?.turnComplete && pendingTurnUsage) {
               for (const key of Object.keys(sessionUsage) as (keyof typeof sessionUsage)[]) sessionUsage[key] += pendingTurnUsage[key];
               pendingTurnUsage = null;

@@ -431,8 +431,8 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                     return
                 usage = body.get("usageMetadata") or {}
                 usage_basis = body.get("usage_basis", "provider")
-                if usage_basis not in ("provider", "estimated"):
-                    self._send_error(400, "validation_error", "usage_basis must be provider or estimated.", req_id)
+                if usage_basis not in ("provider", "estimated", "unavailable"):
+                    self._send_error(400, "validation_error", "usage_basis must be provider, estimated, or unavailable.", req_id)
                     return
 
                 input_audio_tokens = int(usage.get("input_audio_tokens") or 0)
@@ -442,15 +442,19 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 input_tokens = input_audio_tokens + input_text_tokens
                 output_tokens = output_audio_tokens + output_text_tokens
 
+                reserved_budget = db.get_ai_reservation_budget(session_id, user["user_id"])
                 actual_cost = compute_live_voice_cost(GEMINI_VOICE_MODEL,
                     input_audio_tokens=input_audio_tokens,
                     input_text_tokens=input_text_tokens,
                     output_audio_tokens=output_audio_tokens,
                     output_text_tokens=output_text_tokens,
                 )
-                if db.get_ai_reservation_budget(session_id, user["user_id"]) is None:
+                if reserved_budget is None:
                     self._send_error(409, "reservation_missing", "Live Voice budget reservation is missing.", req_id)
                     return
+                if usage_basis == "unavailable":
+                    # Token counts remain unknown; settle the full reserved ceiling instead of fabricating counts or charging zero.
+                    actual_cost = reserved_budget
 
                 duration_ms = max(0, int(body.get("duration_ms") or 0))
                 total_tokens = input_tokens + output_tokens

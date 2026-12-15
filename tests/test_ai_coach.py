@@ -262,7 +262,7 @@ class CoachSuggestionValidationTests(unittest.TestCase):
         self.assertEqual(result["suggested_move"], "O-O")
         self.assertTrue(result["suggestion_valid"])
 
-    def test_replaces_illegal_or_missing_move_with_stockfish_move(self) -> None:
+    def test_fails_closed_on_illegal_or_missing_move(self) -> None:
         for suggested_move in ("Ke8e1", ""):
             with self.subTest(suggested_move=suggested_move):
                 result = validate_coach_suggestion(
@@ -270,8 +270,10 @@ class CoachSuggestionValidationTests(unittest.TestCase):
                     self.context,
                 )
                 self.assertFalse(result["suggestion_valid"])
-                self.assertIn("Qxf7#", result["suggestion"])
-                self.assertTrue(result["matches_stockfish"])
+                self.assertEqual(result["suggested_move"], "")
+                self.assertEqual(result["suggestion"], "No verified legal move recommendation is available for this position.")
+                self.assertNotIn("Qxf7#", result["answer"] + result["suggestion"])
+                self.assertFalse(result["matches_stockfish"])
 
     def test_normalizes_check_and_mate_suffixes_to_exact_legal_san(self) -> None:
         context = {
@@ -299,6 +301,9 @@ class CoachSuggestionValidationTests(unittest.TestCase):
         )
         self.assertFalse(result["answer_moves_valid"])
         self.assertIn("e5", result["unverified_moves"])
+        self.assertFalse(result["suggestion_valid"])
+        self.assertEqual(result["suggested_move"], "")
+        self.assertNotIn("e5", result["answer"])
 
     def test_best_move_and_mate_claims_are_compared_with_existing_stockfish_analysis(self) -> None:
         context = {

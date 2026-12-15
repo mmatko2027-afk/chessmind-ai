@@ -424,6 +424,21 @@ class SecurityAndGameTests(unittest.TestCase):
             "provider": "gemini", "model": "test", "cost": 0.005, "success": True})
         self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "settle-over-limit")[0])
 
+    def test_unavailable_live_usage_can_settle_reserved_ceiling_without_fake_tokens(self) -> None:
+        user = self._make_user()
+        self.database.update_quotas({"daily_budget_usd": 0.01, "monthly_budget_usd": 0.01,
+            "per_user_daily_budget_usd": 0.01})
+        self.assertTrue(self.database.reserve_ai_quota(user["user_id"], "live-unknown")[0])
+        ceiling = self.database.get_ai_reservation_budget("live-unknown", user["user_id"])
+        self.database.record_ai_usage({"id": "live-unknown", "user_id": user["user_id"],
+            "provider": "gemini", "model": "live", "task_type": "voice", "input_tokens": 0,
+            "output_tokens": 0, "total_tokens": 0, "cost": ceiling, "usage_basis": "unavailable",
+            "success": True})
+        row = self.database._conn.execute(
+            "SELECT input_tokens, output_tokens, cost, usage_basis FROM ai_usage_events WHERE id='live-unknown'"
+        ).fetchone()
+        self.assertEqual(tuple(row), (0, 0, ceiling, "unavailable"))
+
     def test_speech_gateway_settles_full_modality_cost_and_blocks_after_overage(self) -> None:
         from backend.ai.providers import provider_manager
 
