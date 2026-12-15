@@ -58,19 +58,81 @@ class EvalRetryTests(unittest.TestCase):
         results = [
             {"id": "quota", "passed": False, "status": "unavailable", "errors": ["rate_limit: 429"]},
             {"id": "quality", "passed": False, "errors": ["Suggestion did not match expected move"]},
-            {"id": "ok", "passed": True, "errors": []},
+            {"id": "ok", "passed": True, "provider": "gemini", "errors": []},
         ]
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "report.md"
-            with unittest.mock.patch("evals.run_eval.REPORT_PATH", output):
-                report(results, model="coach", judge_model="judge")
+            dataset = Path(directory) / "dataset.json"
+            dataset.write_text(json.dumps([{"id": row["id"]} for row in results]), encoding="utf-8")
+            with patch("evals.run_eval.REPORT_PATH", output), patch("evals.run_eval.DATASET_PATH", dataset):
+                report({"run_at": "2026-12-15T00:00:00+00:00", "model": "coach", "judge_model": "judge", "results": results})
             content = output.read_text(encoding="utf-8")
         self.assertIn("- Passed: 1/3", content)
         self.assertIn("- Failed: 1/3", content)
         self.assertIn("- Unavailable: 1/3", content)
         self.assertIn("HTTP 429 rate limits: 1", content)
         self.assertIn("judge/evaluation errors: 0", content)
-        self.assertIn("| quota |  |  |  |  |  | - | - | - | UNAVAILABLE |", content)
+        self.assertIn("| quota |  |  |  |  |  |  | - | - | - | UNAVAILABLE |", content)
+        self.assertIn("AI quality could not be established", content)
+
+    def _render(self, results, **metadata):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.md"
+            dataset = Path(directory) / "dataset.json"
+            dataset.write_text(json.dumps([{"id": row["id"]} for row in results]), encoding="utf-8")
+            with patch("evals.run_eval.REPORT_PATH", output), patch("evals.run_eval.DATASET_PATH", dataset):
+                report({"run_at": "2026-12-14T23:59:00+00:00", "model": "actual-model",
+                        "judge_model": "actual-judge", "results": results, **metadata})
+            return output.read_text(encoding="utf-8")
+
+    def test_zero_passed_eighteen_unavailable_is_not_success(self):
+        content = self._render([{"id": str(i), "passed": False, "status": "unavailable", "errors": []} for i in range(18)])
+        self.assertIn("Passed: 0/18", content)
+        self.assertIn("Unavailable: 18/18", content)
+        self.assertIn("Run status: **UNAVAILABLE**", content)
+        self.assertNotIn("Passed: 18/18", content)
+
+    def test_eighteen_passed_renders_success(self):
+        content = self._render([{"id": str(i), "passed": True, "provider": "gemini", "model": "actual-model", "errors": []} for i in range(18)])
+        self.assertIn("Passed: 18/18", content)
+        self.assertIn("Failed: 0/18", content)
+        self.assertIn("Unavailable: 0/18", content)
+        self.assertIn("Run status: **PASSED**", content)
+
+    def test_mixed_results_and_actual_metadata_are_rendered(self):
+        content = self._render([
+            {"id": "p", "passed": True, "provider": "gemini", "model": "case-model", "errors": []},
+            {"id": "f", "passed": False, "errors": ["quality error"]},
+            {"id": "u", "passed": False, "status": "unavailable", "errors": ["offline"]},
+        ])
+        self.assertIn("Run time (UTC): 2026-12-14T23:59:00+00:00", content)
+        self.assertIn("Model: `actual-model`", content)
+        self.assertIn("Judge model: `actual-judge`", content)
+        self.assertIn("Provider(s) observed: gemini", content)
+        self.assertIn("Passed: 1/3", content)
+        self.assertIn("Failed: 1/3", content)
+        self.assertIn("Unavailable: 1/3", content)
+        self.assertIn("| p |  | case-model | gemini |", content)
+
+    def test_invalid_or_missing_run_metadata_is_rejected(self):
+        for data in ({}, {"run_at": "bad", "model": "m", "judge_model": "j", "results": []},
+                     {"run_at": "2026-01-01T00:00:00Z", "model": "m", "judge_model": "j", "results": [{"passed": 1}]}):
+            with self.assertRaises(ValueError):
+                report(data)
+
+    def test_truncated_or_mock_success_run_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory) / "dataset.json"
+            dataset.write_text(json.dumps([{"id": "one"}, {"id": "two"}]), encoding="utf-8")
+            valid_meta = {"run_at": "2026-01-01T00:00:00Z", "model": "m", "judge_model": "j"}
+            with patch("evals.run_eval.DATASET_PATH", dataset):
+                with self.assertRaises(ValueError):
+                    report({**valid_meta, "results": [{"id": "one", "passed": True, "provider": "gemini"}]})
+                with self.assertRaises(ValueError):
+                    report({**valid_meta, "results": [
+                        {"id": "one", "passed": True, "provider": "mock"},
+                        {"id": "two", "passed": True, "provider": "gemini"},
+                    ]})
 
     def test_cleanup_waits_for_workers_then_closes_sqlite_before_removal(self) -> None:
         import sys

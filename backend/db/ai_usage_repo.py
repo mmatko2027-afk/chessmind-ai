@@ -211,22 +211,26 @@ class AiUsageRepoMixin:
                         (today, today, month, month),
                     ).fetchone()
                     reserved = self._conn.execute(
-                        "SELECT COUNT(*) cnt, COALESCE(SUM(budget_usd),0) cost, "
-                        "SUM(CASE WHEN user_id=? THEN 1 ELSE 0 END) u_cnt, "
-                        "SUM(CASE WHEN user_id=? THEN budget_usd ELSE 0 END) u_cost "
-                        "FROM ai_quota_reservations WHERE usage_date=? AND month_key=?",
-                        (user_id, user_id, today, month),
+                        "SELECT "
+                        "SUM(CASE WHEN usage_date=? THEN 1 ELSE 0 END) d_cnt, "
+                        "SUM(CASE WHEN usage_date=? THEN budget_usd ELSE 0 END) d_cost, "
+                        "SUM(CASE WHEN month_key=? THEN 1 ELSE 0 END) m_cnt, "
+                        "SUM(CASE WHEN month_key=? THEN budget_usd ELSE 0 END) m_cost, "
+                        "SUM(CASE WHEN user_id=? AND usage_date=? THEN 1 ELSE 0 END) u_cnt, "
+                        "SUM(CASE WHEN user_id=? AND usage_date=? THEN budget_usd ELSE 0 END) u_cost "
+                        "FROM ai_quota_reservations",
+                        (today, today, month, month, user_id, today, user_id, today),
                     ).fetchone()
                     user_usage = self._conn.execute(
                         "SELECT COUNT(*) cnt, COALESCE(SUM(cost),0) cost FROM ai_usage_events "
                         "WHERE usage_date=? AND user_id=? AND success=1 AND provider!='mock'",
                         (today, user_id),
                     ).fetchone()
-                    d_count = int(usage["d_count"] or 0) + int(reserved["cnt"] or 0)
-                    m_count = int(usage["m_count"] or 0) + int(reserved["cnt"] or 0)
+                    d_count = int(usage["d_count"] or 0) + int(reserved["d_cnt"] or 0)
+                    m_count = int(usage["m_count"] or 0) + int(reserved["m_cnt"] or 0)
                     u_count = int(user_usage["cnt"] or 0) + int(reserved["u_cnt"] or 0)
-                    d_remaining = float(quotas["daily_budget_usd"]) - float(usage["d_cost"] or 0) - float(reserved["cost"] or 0)
-                    m_remaining = float(quotas["monthly_budget_usd"]) - float(usage["m_cost"] or 0) - float(reserved["cost"] or 0)
+                    d_remaining = float(quotas["daily_budget_usd"]) - float(usage["d_cost"] or 0) - float(reserved["d_cost"] or 0)
+                    m_remaining = float(quotas["monthly_budget_usd"]) - float(usage["m_cost"] or 0) - float(reserved["m_cost"] or 0)
                     u_remaining = float(quotas["per_user_daily_budget_usd"]) - float(user_usage["cost"] or 0) - float(reserved["u_cost"] or 0)
                     if d_count >= int(quotas["daily_request_limit"]) or d_remaining <= 0:
                         raise ValueError("daily")

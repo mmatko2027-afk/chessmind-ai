@@ -282,6 +282,59 @@ class SecurityAndGameTests(unittest.TestCase):
         self.database.release_ai_quota("boundary-1", user["user_id"])
         self.assertEqual(self.database.reserve_ai_quota(user["user_id"], "boundary-3"), (True, None))
 
+    def test_reservation_periods_are_counted_independently(self) -> None:
+        from backend.db import ai_usage_repo
+
+        user = self._make_user()
+        with patch.object(ai_usage_repo, "utc_today_key", return_value="2026-12-15"), \
+             patch.object(ai_usage_repo, "utc_month_key", return_value="2026-12"):
+            self.database.update_quotas({"daily_request_limit": 1, "monthly_request_limit": 3,
+                "per_user_daily_request_limit": 1, "daily_budget_usd": 1.0,
+                "monthly_budget_usd": 3.0, "per_user_daily_budget_usd": 1.0})
+            # A prior-day reservation in the current month affects monthly, not daily, totals.
+            self.database._conn.execute(
+                "INSERT INTO ai_quota_reservations VALUES (?, ?, ?, ?, ?, ?)",
+                ("yesterday", user["user_id"], "2026-12-14", "2026-12", 0.02, datetime.now(timezone.utc).isoformat()),
+            )
+            self.database._conn.commit()
+            self.assertEqual(self.database.reserve_ai_quota(user["user_id"], "today-1"), (True, None))
+            # Today's reservation consumes the daily request slot; the previous-day amount remains monthly.
+            today_budget = self.database.get_ai_reservation_budget("today-1", user["user_id"])
+            self.assertAlmostEqual(today_budget, 1.0)
+            self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "today-2")[0])
+
+    def test_previous_month_reservation_does_not_consume_current_month(self) -> None:
+        from backend.db import ai_usage_repo
+
+        user = self._make_user()
+        with patch.object(ai_usage_repo, "utc_today_key", return_value="2027-01-01"), \
+             patch.object(ai_usage_repo, "utc_month_key", return_value="2027-01"):
+            self.database.update_quotas({"daily_request_limit": 2, "monthly_request_limit": 1,
+                "per_user_daily_request_limit": 2, "daily_budget_usd": 0.03,
+                "monthly_budget_usd": 0.02, "per_user_daily_budget_usd": 0.03})
+            self.database._conn.execute(
+                "INSERT INTO ai_quota_reservations VALUES (?, ?, ?, ?, ?, ?)",
+                ("last-month", user["user_id"], "2026-12-31", "2026-12", 0.02, datetime.now(timezone.utc).isoformat()),
+            )
+            self.database._conn.commit()
+            self.assertEqual(self.database.reserve_ai_quota(user["user_id"], "new-month"), (True, None))
+
+    def test_current_month_reservation_enforces_monthly_request_and_budget(self) -> None:
+        from backend.db import ai_usage_repo
+
+        user = self._make_user()
+        with patch.object(ai_usage_repo, "utc_today_key", return_value="2026-12-15"), \
+             patch.object(ai_usage_repo, "utc_month_key", return_value="2026-12"):
+            self.database.update_quotas({"daily_request_limit": 3, "monthly_request_limit": 2,
+                "per_user_daily_request_limit": 3, "daily_budget_usd": 0.10,
+                "monthly_budget_usd": 0.02, "per_user_daily_budget_usd": 0.10})
+            self.database._conn.execute(
+                "INSERT INTO ai_quota_reservations VALUES (?, ?, ?, ?, ?, ?)",
+                ("earlier-this-month", user["user_id"], "2026-12-01", "2026-12", 0.02, datetime.now(timezone.utc).isoformat()),
+            )
+            self.database._conn.commit()
+            self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "over-month")[0])
+
     def test_duplicate_usage_recording_is_idempotent_and_settles_reservation(self) -> None:
         user = self._make_user()
         self.assertTrue(self.database.reserve_ai_quota(user["user_id"], "duplicate-1")[0])

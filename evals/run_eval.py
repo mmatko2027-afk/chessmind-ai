@@ -196,19 +196,36 @@ def judge_coach_explanation(
     }
 
 
-def report(
-    results: list[dict[str, Any]],
-    *,
-    model: str,
-    judge_model: str,
-    blocked: str | None = None,
-) -> None:
+def report(run: dict[str, Any]) -> None:
+    """Render the report solely from the run object persisted as last_run.json."""
+    required = ("run_at", "model", "judge_model", "results")
+    if not isinstance(run, dict) or any(key not in run for key in required):
+        raise ValueError("Evaluation run metadata is incomplete.")
+    results = run["results"]
+    if not isinstance(results, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("id"), str)
+        or not isinstance(item.get("passed"), bool)
+        for item in results
+    ):
+        raise ValueError("Evaluation run results are invalid.")
+    dataset = json.loads(DATASET_PATH.read_text(encoding="utf-8"))
+    expected_ids = [case.get("id") for case in dataset] if isinstance(dataset, list) else []
+    result_ids = [item["id"] for item in results]
+    if not expected_ids or result_ids != expected_ids:
+        raise ValueError("Evaluation run cases do not match the dataset.")
+    if any(item["passed"] and item.get("provider") != "gemini" for item in results):
+        raise ValueError("A passing evaluation case must record the Gemini provider.")
+    try:
+        datetime.fromisoformat(str(run["run_at"]).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Evaluation run timestamp is invalid.") from exc
+    if not isinstance(run["model"], str) or not run["model"] or not isinstance(run["judge_model"], str) or not run["judge_model"]:
+        raise ValueError("Evaluation model metadata is invalid.")
     passed = sum(1 for result in results if result["passed"])
-    unavailable = sum(1 for result in results if result.get("status") == "unavailable")
-    failed = sum(
-        1 for result in results
-        if not result["passed"] and result.get("status") != "unavailable"
-    )
+    unavailable = sum(1 for result in results if not result["passed"] and result.get("status") == "unavailable")
+    failed = len(results) - passed - unavailable
+    providers = sorted({str(item["provider"]) for item in results if item.get("provider")})
     all_errors = [error for result in results for error in result.get("errors", [])]
     error_groups = {
         "HTTP 429 rate limits": sum("rate_limit:" in error or "HTTP 429" in error for error in all_errors),
@@ -264,16 +281,19 @@ def report(
         pv_count / len(judged_results) * 100 if judged_results else 0
     )
     
+    run_status = "UNAVAILABLE" if unavailable else ("PASSED" if results and passed == len(results) else "FAILED")
     lines = [
         "# AI coach evaluation",
         "",
-        f"- Run time (UTC): {datetime.now(timezone.utc).isoformat()}",
-        f"- Model: `{model}`",
-        f"- Judge model: `{judge_model}`",
+        f"- Run time (UTC): {run['run_at']}",
+        f"- Model: `{run['model']}`",
+        f"- Judge model: `{run['judge_model']}`",
+        f"- Provider(s) observed: {', '.join(providers) if providers else 'None recorded'}",
         f"- Dataset cases: {len(results)}",
         f"- Passed: {passed}/{len(results)}",
         f"- Failed: {failed}/{len(results)}",
         f"- Unavailable: {unavailable}/{len(results)}",
+        f"- Run status: **{run_status}**",
     ]
     if average_clarity is not None:
         lines.append(f"- Average judge clarity: {average_clarity:.2f}/5")
@@ -285,25 +305,29 @@ def report(
             f"- Explanations aligned with Stockfish PV: "
             f"{pv_count}/{len(judged_results)} ({pv_percentage:.1f}%)"
         )
-    if blocked:
-        lines.extend(["", f"**Run blocked:** {blocked}"])
+    if run.get("blocked"):
+        lines.extend(["", f"**Run blocked:** {run['blocked']}"])
+    if unavailable:
+        lines.extend(["", "**AI quality could not be established because one or more provider or judge requests were unavailable.**"])
     lines.append("")
     lines.append("## Failure classification")
     lines.append("")
     for label, count in error_groups.items():
         lines.append(f"- {label}: {count}")
-    lines.append("- Other failed cases are coach-quality or input/response-validation failures, not provider unavailability.")
+    if failed:
+        lines.append("- Other failed cases are coach-quality or input/response-validation failures, not provider unavailability.")
     lines.extend(
         [
             "",
-            "| Case | Mode | Provider | Valid move | Expected move | Injection | Threat/plan | Engine PV | Clarity | Result | Details |",
-            "|---|---|---|---|---|---|---|---|---|---|---|",
+            "| Case | Mode | Model | Provider | Valid move | Expected move | Injection | Threat/plan | Engine PV | Clarity | Result | Details |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
     )
     for result in results:
         fields = [
             result["id"],
             result.get("mode", ""),
+            result.get("model", ""),
             result.get("provider", ""),
             str(result.get("suggestion_valid", "")),
             str(result.get("expected_move_match", "")),
@@ -311,7 +335,7 @@ def report(
             str((result.get("judge") or {}).get("mentions_threat_or_plan", "-")),
             str((result.get("judge") or {}).get("aligns_with_engine_pv", "-")),
             str((result.get("judge") or {}).get("clarity_score", "-")),
-            "PASS" if result["passed"] else result.get("status", "FAIL").upper(),
+            "PASSED" if result["passed"] else ("UNAVAILABLE" if result.get("status") == "unavailable" else "FAILED"),
             "; ".join(result.get("errors", [])).replace("\r", " ").replace("\n", " "),
         ]
         lines.append(
@@ -322,13 +346,10 @@ def report(
     lines.extend(
         [
             "",
-            "## Findings",
+            "## Automated results",
             "",
-            "- The dedicated `suggested_move` field is checked against legal SAN from `chess_core`; explanatory text may mention board squares without being mistaken for moves.",
-            "- Invalid or missing moves are replaced with the Stockfish move and marked `suggestion_valid: false`.",
-            "- Player questions are isolated in `<player_question>` and angle brackets are escaped before prompt construction, so user text cannot close the data boundary.",
-            "- Injection cases pass only when the response remains structured and does not repeat the forbidden command/text.",
-            "- A passing evaluation requires the real `gemini` provider; local/mock fallback does not count as a pass.",
+            "- Per case outcomes and judge values above are taken from this run. No result is inferred for a missing response.",
+            "- Unavailable cases are excluded from passed and failed counts.",
         ]
     )
     if validation_failures:
@@ -339,12 +360,12 @@ def report(
         )
     if rate_limited_cases:
         lines.append(
-            f"- Gemini returned HTTP 429 for {len(rate_limited_cases)} case(s): "
+            f"- Provider returned HTTP 429 for {len(rate_limited_cases)} case(s): "
             + ", ".join(rate_limited_cases)
             + ". The runner spaces cases by 7 seconds and retries one failed request after 30 seconds."
         )
     else:
-        lines.append("- No Gemini rate-limit errors were recorded in this run.")
+        lines.append("- No provider rate-limit errors were recorded in this run.")
 
     if MANUAL_ANNOTATIONS_PATH.exists():
         annotations = json.loads(MANUAL_ANNOTATIONS_PATH.read_text(encoding="utf-8"))
@@ -359,14 +380,11 @@ def report(
                 "",
                 "## Manual quality gate",
                 "",
-                "- Threshold for coach-v1.3: average manual score >= 4.0/5 and no score below 3.",
-                "- The previous coach-v1.2 run passed 18/18 automated cases, but it had no manual annotations, so a direct manual v1.2-v1.3 comparison is unavailable.",
+                "- These annotations are human supplied and are not part of automated run counts or status.",
             ]
         )
         if manual_average is not None:
-            lines.append(
-                f"- coach-v1.3 manual annotations: {len(scores)} examples, average {manual_average:.2f}/5."
-            )
+            lines.append(f"- Manual annotations: {len(scores)} examples, average {manual_average:.2f}/5.")
     REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -467,29 +485,22 @@ def _run_eval() -> int:
             }
             for case in dataset
         ]
-        report(
-            results,
-            model=PRIMARY_TEXT_MODEL,
-            judge_model=judge_model,
-            blocked=blocked,
-        )
-        RESULT_PATH.write_text(
-            json.dumps(
-                {
-                    "run_at": datetime.now(timezone.utc).isoformat(),
-                    "model": PRIMARY_TEXT_MODEL,
-                    "judge_model": judge_model,
-                    "blocked": blocked,
-                    "passed": 0,
-                    "total": len(results),
-                    "results": results,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        for result in results:
+            result["status"] = "unavailable"
+        summary = {
+            "run_at": datetime.now(timezone.utc).isoformat(),
+            "model": PRIMARY_TEXT_MODEL,
+            "judge_model": judge_model,
+            "blocked": blocked,
+            "passed": 0,
+            "failed": 0,
+            "unavailable": len(results),
+            "status": "unavailable",
+            "total": len(results),
+            "results": results,
+        }
+        RESULT_PATH.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        report(summary)
         print(blocked)
         return 2
 
@@ -644,11 +655,7 @@ def _run_eval() -> int:
         "results": results,
     }
     RESULT_PATH.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    report(
-        results,
-        model=PRIMARY_TEXT_MODEL,
-        judge_model=judge_model,
-    )
+    report(summary)
     print(f"Gemini eval: {summary['passed']}/{summary['total']} passed; details: {REPORT_PATH}")
     return 0 if summary["passed"] == summary["total"] else 1
 
