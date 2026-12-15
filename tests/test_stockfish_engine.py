@@ -4,8 +4,9 @@ import queue
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
-from backend.stockfish_engine import LocalStockfishProcess
+from backend.stockfish_engine import LocalStockfishProcess, evaluate_player_move
 
 
 class BlockingStdout:
@@ -45,6 +46,41 @@ class ExitedProcess:
 
 
 class StockfishOutputTests(unittest.TestCase):
+    def test_post_move_evaluation_is_white_perspective_for_either_player(self) -> None:
+        def evaluation(_fen: str, **_kwargs):
+            return {"bestmove": "e2e4", "evaluation": 1.25, "mate": None, "lines": []}
+
+        with patch("backend.stockfish_engine.evaluate_position", side_effect=evaluation):
+            result = evaluate_player_move(
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "e2e4", "white", 1,
+            )
+        self.assertEqual(result["eval_cp"], 125)
+
+        with patch("backend.stockfish_engine.evaluate_position", side_effect=evaluation):
+            result = evaluate_player_move(
+                "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                "e7e5", "black", 2,
+            )
+        self.assertEqual(result["eval_cp"], 125)
+
+    def test_mate_score_is_preserved_separately(self) -> None:
+        calls = 0
+
+        def evaluation(_fen: str, **_kwargs):
+            nonlocal calls
+            calls += 1
+            return {"bestmove": "e2e4", "evaluation": None if calls == 2 else 0.0,
+                    "mate": 3 if calls == 2 else None, "lines": []}
+
+        with patch("backend.stockfish_engine.evaluate_position", side_effect=evaluation):
+            result = evaluate_player_move(
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "e2e4", "white", 1,
+            )
+        self.assertEqual(result["eval_cp"], 0)
+        self.assertEqual(result["mate"], 3)
+
     def test_waiting_for_engine_output_respects_timeout(self) -> None:
         engine = LocalStockfishProcess()
         proc = FakeProcess()

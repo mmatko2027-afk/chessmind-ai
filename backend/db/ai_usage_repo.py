@@ -136,9 +136,10 @@ class AiUsageRepoMixin:
             today = utc_today_key()
             month = utc_month_key()
             with self._lock:
+                self._conn.execute("BEGIN IMMEDIATE")
                 self._conn.execute(
                     """
-                    INSERT INTO ai_usage_events (
+                    INSERT OR IGNORE INTO ai_usage_events (
                         id, timestamp, usage_date, month_key, user_id, user_email, username,
                         provider, model, task_type, input_tokens, output_tokens, total_tokens,
                         cost, latency_ms, success, error_kind, retry_count, switched_from_model,
@@ -169,7 +170,104 @@ class AiUsageRepoMixin:
                         ev.get("request_id", "-"),
                     ),
                 )
+                if ev.get("id"):
+                    self._conn.execute(
+                        "DELETE FROM ai_quota_reservations WHERE reservation_id = ?",
+                        (ev["id"],),
+                    )
                 self._conn.commit()
+
+    def reserve_ai_quota(self, user_id: str, reservation_id: str) -> tuple[bool, str | None]:
+            """Atomically reserve one request and its remaining budget until settled."""
+            today, month = utc_today_key(), utc_month_key()
+            with self._lock:
+                try:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    expired_before = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+                    self._conn.execute(
+                        "DELETE FROM ai_quota_reservations WHERE created_at < ?",
+                        (expired_before,),
+                    )
+                    if self._conn.execute(
+                        "SELECT 1 FROM ai_quota_reservations WHERE reservation_id = ?",
+                        (reservation_id,),
+                    ).fetchone():
+                        self._conn.commit()
+                        return False, "This AI request is already in progress."
+                    if self._conn.execute(
+                        "SELECT 1 FROM ai_usage_events WHERE id=?", (reservation_id,)
+                    ).fetchone():
+                        self._conn.commit()
+                        return False, "This AI request has already been recorded."
+
+                    quotas = self.get_quotas()
+                    usage = self._conn.execute(
+                        "SELECT "
+                        "SUM(CASE WHEN usage_date=? THEN 1 ELSE 0 END) d_count, "
+                        "SUM(CASE WHEN usage_date=? THEN cost ELSE 0 END) d_cost, "
+                        "SUM(CASE WHEN month_key=? THEN 1 ELSE 0 END) m_count, "
+                        "SUM(CASE WHEN month_key=? THEN cost ELSE 0 END) m_cost "
+                        "FROM ai_usage_events WHERE success=1 AND provider!='mock'",
+                        (today, today, month, month),
+                    ).fetchone()
+                    reserved = self._conn.execute(
+                        "SELECT COUNT(*) cnt, COALESCE(SUM(budget_usd),0) cost, "
+                        "SUM(CASE WHEN user_id=? THEN 1 ELSE 0 END) u_cnt, "
+                        "SUM(CASE WHEN user_id=? THEN budget_usd ELSE 0 END) u_cost "
+                        "FROM ai_quota_reservations WHERE usage_date=? AND month_key=?",
+                        (user_id, user_id, today, month),
+                    ).fetchone()
+                    user_usage = self._conn.execute(
+                        "SELECT COUNT(*) cnt, COALESCE(SUM(cost),0) cost FROM ai_usage_events "
+                        "WHERE usage_date=? AND user_id=? AND success=1 AND provider!='mock'",
+                        (today, user_id),
+                    ).fetchone()
+                    d_count = int(usage["d_count"] or 0) + int(reserved["cnt"] or 0)
+                    m_count = int(usage["m_count"] or 0) + int(reserved["cnt"] or 0)
+                    u_count = int(user_usage["cnt"] or 0) + int(reserved["u_cnt"] or 0)
+                    d_remaining = float(quotas["daily_budget_usd"]) - float(usage["d_cost"] or 0) - float(reserved["cost"] or 0)
+                    m_remaining = float(quotas["monthly_budget_usd"]) - float(usage["m_cost"] or 0) - float(reserved["cost"] or 0)
+                    u_remaining = float(quotas["per_user_daily_budget_usd"]) - float(user_usage["cost"] or 0) - float(reserved["u_cost"] or 0)
+                    if d_count >= int(quotas["daily_request_limit"]) or d_remaining <= 0:
+                        raise ValueError("daily")
+                    if m_count >= int(quotas["monthly_request_limit"]) or m_remaining <= 0:
+                        raise ValueError("monthly")
+                    if u_count >= int(quotas["per_user_daily_request_limit"]) or u_remaining <= 0:
+                        raise ValueError("user")
+                    reserve_cost = min(d_remaining, m_remaining, u_remaining)
+                    self._conn.execute(
+                        "INSERT INTO ai_quota_reservations VALUES (?, ?, ?, ?, ?, ?)",
+                        (reservation_id, user_id, today, month, reserve_cost, utc_now_iso()),
+                    )
+                    self._conn.commit()
+                    return True, None
+                except ValueError as exc:
+                    self._conn.rollback()
+                    message = {
+                        "daily": "Daily AI request or budget limit reached.",
+                        "monthly": "Monthly AI request or budget limit reached.",
+                        "user": "Per-user daily AI request or budget limit reached.",
+                    }.get(str(exc), "AI quota exceeded.")
+                    return False, message
+                except Exception:
+                    self._conn.rollback()
+                    raise
+
+    def release_ai_quota(self, reservation_id: str, user_id: str | None = None) -> None:
+            with self._lock:
+                if user_id:
+                    self._conn.execute("DELETE FROM ai_quota_reservations WHERE reservation_id=? AND user_id=?", (reservation_id, user_id))
+                else:
+                    self._conn.execute("DELETE FROM ai_quota_reservations WHERE reservation_id=?", (reservation_id,))
+                self._conn.commit()
+
+    def get_ai_reservation_budget(self, reservation_id: str, user_id: str) -> float | None:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT budget_usd FROM ai_quota_reservations WHERE reservation_id=? AND user_id=?",
+                    (reservation_id, user_id),
+                ).fetchone()
+                return float(row["budget_usd"]) if row else None
 
     def get_model_tokens_today(self, model: str) -> int:
             today = utc_today_key()

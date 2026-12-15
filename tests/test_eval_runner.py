@@ -5,10 +5,16 @@ from backend.ai.errors import ProviderError
 from evals.run_eval import (
     RATE_LIMIT_RETRY_DELAY_SECONDS,
     call_with_rate_limit_retry,
+    is_provider_unavailability,
 )
 
 
 class EvalRetryTests(unittest.TestCase):
+    def test_provider_outages_are_unavailability_not_coach_failures(self) -> None:
+        for kind in ("rate_limit", "provider_unavailable", "timeout", "circuit_open"):
+            self.assertTrue(is_provider_unavailability(ProviderError(kind, "offline", 503)))
+        self.assertFalse(is_provider_unavailability(ProviderError("invalid_response", "bad coach output", 502)))
+
     def test_retries_rate_limit_once_after_delay(self) -> None:
         request = Mock(
             side_effect=[

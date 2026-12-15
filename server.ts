@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import express, { type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { hasExplicitLiveRecommendation, validateLiveRecommendation } from './src/utils/liveChessValidation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -448,6 +449,14 @@ async function startServer() {
     let sessionTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingTurnUsage: { promptTokenCount: number; responseTokenCount: number } | null = null;
     const sessionUsage = { promptTokenCount: 0, responseTokenCount: 0 };
+    const liveReservationId = crypto.randomUUID();
+    let liveReservationAcquired = false;
+    let liveUsageReported = false;
+    let liveUsageKnown = false;
+    let activeGameId: string | null = null;
+    let assistantTranscript = '';
+    let assistantAudio: string[] = [];
+    let liveBudgetCheck: Promise<boolean> = Promise.resolve(true);
 
     const releaseUser = () => {
       if (userId) activeLiveUsers.delete(userId);
@@ -470,22 +479,31 @@ async function startServer() {
     };
 
     const reportUsage = async () => {
+      if (liveUsageReported) return;
+      liveUsageReported = true;
       if (pendingTurnUsage) {
         sessionUsage.promptTokenCount += pendingTurnUsage.promptTokenCount;
         sessionUsage.responseTokenCount += pendingTurnUsage.responseTokenCount;
         pendingTurnUsage = null;
       }
-      if (!sessionStartedAt) return;
+      if (!liveReservationAcquired) return;
       try {
-        await callPythonJson(
-          'POST',
-          '/internal/ws/live/usage',
-          headers,
-          {
+        if (liveUsageKnown) {
+          const result = await callPythonJson('POST', '/internal/ws/live/usage', headers, {
+            session_id: liveReservationId,
             usageMetadata: sessionUsage,
-            duration_ms: Date.now() - sessionStartedAt,
-          },
-        );
+            duration_ms: sessionStartedAt ? Date.now() - sessionStartedAt : 0,
+          });
+          if (result.status !== 200) {
+            await callPythonJson('POST', '/internal/ws/live/release', headers, {
+              session_id: liveReservationId,
+            });
+          }
+        } else {
+          await callPythonJson('POST', '/internal/ws/live/release', headers, {
+            session_id: liveReservationId,
+          });
+        }
       } catch (error) {
         console.error('[live] Failed to report session usage:', error);
       }
@@ -565,6 +583,24 @@ async function startServer() {
       },
     });
 
+    const reservationResponse = await callPythonJson<{ error?: { message?: string } }>(
+      'POST',
+      '/internal/ws/live/reserve',
+      headers,
+      { session_id: liveReservationId },
+    ).catch((error: unknown) => ({
+      status: 503,
+      data: { error: { message: error instanceof Error ? error.message : 'Quota service unavailable.' } },
+    }));
+    if (reservationResponse.status !== 200) {
+      sendLiveError('budget_exceeded', reservationResponse.data.error?.message || 'AI quota exceeded.');
+      clientWs.close();
+      releaseUser();
+      void reportUsage();
+      return;
+    }
+    liveReservationAcquired = true;
+
     try {
       liveSession = await aiClient.live.connect({
         model: GEMINI_VOICE_MODEL,
@@ -579,6 +615,7 @@ async function startServer() {
           onmessage: (message: LiveServerMessage) => {
             if (clientWs.readyState !== clientWs.OPEN) return;
             if (message.usageMetadata) {
+              liveUsageKnown = true;
               pendingTurnUsage = {
                 promptTokenCount: message.usageMetadata.promptTokenCount ?? 0,
                 responseTokenCount: message.usageMetadata.responseTokenCount ?? 0,
@@ -589,19 +626,71 @@ async function startServer() {
               sessionUsage.promptTokenCount += pendingTurnUsage.promptTokenCount;
               sessionUsage.responseTokenCount += pendingTurnUsage.responseTokenCount;
               pendingTurnUsage = null;
+              liveBudgetCheck = callPythonJson<{ allowed?: boolean }>(
+                'POST',
+                '/internal/ws/live/check',
+                headers,
+                { session_id: liveReservationId, usageMetadata: sessionUsage },
+              ).then((res) => {
+                if (res.status !== 200 || !res.data.allowed) {
+                  sendLiveError('budget_exceeded', 'Live Voice quota reached.');
+                  closeSession();
+                  clientWs.close(1000, 'Live Voice quota reached');
+                }
+                return res.status === 200 && Boolean(res.data.allowed);
+              }).catch(() => {
+                sendLiveError('quota_check_failed', 'Could not verify Live Voice quota.');
+                closeSession();
+                clientWs.close(1011, 'Live Voice quota check failed');
+                return false;
+              });
             }
             if (content?.inputTranscription?.text) {
               clientWs.send(JSON.stringify({ inputTranscript: content.inputTranscription.text }));
             }
             if (content?.outputTranscription?.text) {
-              clientWs.send(JSON.stringify({ outputTranscript: content.outputTranscription.text }));
+              assistantTranscript += content.outputTranscription.text;
             }
             for (const part of content?.modelTurn?.parts || []) {
               if (part.inlineData?.data) {
-                clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+                assistantAudio.push(part.inlineData.data);
               }
             }
+            if (content?.turnComplete) {
+              const transcript = assistantTranscript;
+              const audio = assistantAudio;
+              assistantTranscript = '';
+              assistantAudio = [];
+              void (async () => {
+                if (!(await liveBudgetCheck)) return;
+                const explicitRecommendation = hasExplicitLiveRecommendation(transcript);
+                let verified = !explicitRecommendation || Boolean(activeGameId);
+                if (activeGameId && transcript) {
+                  const latest = await callPythonJson<{ context?: { fen?: string } }>(
+                    'GET',
+                    `/internal/ws/live/context?game_id=${encodeURIComponent(activeGameId)}`,
+                    headers,
+                  );
+                  const fen = latest.data.context?.fen;
+                  verified = latest.status === 200 && Boolean(fen);
+                  if (verified) {
+                    const recommendation = validateLiveRecommendation(transcript, fen!);
+                    verified = !recommendation || recommendation.legal;
+                  }
+                }
+                if (!verified) {
+                  clientWs.send(JSON.stringify({ outputTranscript: 'I could not verify that move in the current position.' }));
+                  return;
+                }
+                if (transcript) clientWs.send(JSON.stringify({ outputTranscript: transcript }));
+                for (const chunk of audio) clientWs.send(JSON.stringify({ audio: chunk }));
+              })().catch(() => {
+                sendLiveError('move_validation_failed', 'Could not verify the recommended move.');
+              });
+            }
             if (content?.interrupted) {
+              assistantTranscript = '';
+              assistantAudio = [];
               clientWs.send(JSON.stringify({ interrupted: true }));
             }
           },
@@ -671,6 +760,7 @@ async function startServer() {
         } else if (msg.type === 'context') {
           let contextText = '';
           if (msg.game_id) {
+            activeGameId = msg.game_id;
             const contextRes = await callPythonJson<{
               context?: {
                 fen?: string;

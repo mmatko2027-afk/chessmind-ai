@@ -147,6 +147,17 @@ class DatabaseBase:
 
                     CREATE INDEX IF NOT EXISTS idx_ai_usage_date ON ai_usage_events(usage_date, month_key);
 
+                    CREATE TABLE IF NOT EXISTS ai_quota_reservations (
+                        reservation_id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        usage_date TEXT NOT NULL,
+                        month_key TEXT NOT NULL,
+                        budget_usd REAL NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_ai_reservation_user ON ai_quota_reservations(user_id, usage_date);
+
                     CREATE TABLE IF NOT EXISTS audit_logs (
                         id TEXT PRIMARY KEY,
                         timestamp TEXT NOT NULL,

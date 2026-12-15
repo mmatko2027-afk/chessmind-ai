@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+import uuid
 from typing import Any
 
 from ..config import compute_token_cost
@@ -268,6 +269,14 @@ class AIGateway:
             max_tries = 1 if prov == "mock" else 1 + int(routing.get("max_retries", 1))
 
             for attempt in range(max_tries):
+                operation_id = request_id if request_id != "-" else uuid.uuid4().hex
+                reservation_id = f"{operation_id}:{prov}:{mod}:{attempt}"
+                reserved, reserve_message = (
+                    (True, None) if prov == "mock" else
+                    db.reserve_ai_quota(user["user_id"], reservation_id)
+                )
+                if not reserved:
+                    raise ProviderError("budget_exceeded", reserve_message or "AI quota exceeded.", 429, False)
                 t0 = time.monotonic()
 
                 try:
@@ -297,6 +306,7 @@ class AIGateway:
 
                     db.record_ai_usage(
                         {
+                            "id": reservation_id,
                             "user_id": user["user_id"],
                             "user_email": user["email"],
                             "username": user["username"],
@@ -347,6 +357,7 @@ class AIGateway:
 
                     db.record_ai_usage(
                         {
+                            "id": reservation_id,
                             "user_id": user["user_id"],
                             "user_email": user["email"],
                             "username": user["username"],
@@ -405,6 +416,10 @@ class AIGateway:
         if not provider_manager.circuits.can_attempt(ckey):
             raise ProviderError("provider_unavailable", f"Circuit open для {ckey}", 503, True)
         routing = db.get_routing_config()
+        reservation_id = request_id if request_id != "-" else uuid.uuid4().hex
+        reserved, reserve_message = db.reserve_ai_quota(user["user_id"], reservation_id)
+        if not reserved:
+            raise ProviderError("budget_exceeded", reserve_message or "AI quota exceeded.", 429, False)
         t0 = time.monotonic()
         try:
             payload = call_fn()
@@ -414,6 +429,7 @@ class AIGateway:
             out_tok = int(payload.get("output_tokens") or 0)
             db.record_ai_usage(
                 {
+                    "id": reservation_id,
                     "user_id": user["user_id"],
                     "user_email": user["email"],
                     "username": user["username"],
@@ -440,6 +456,7 @@ class AIGateway:
             )
             db.record_ai_usage(
                 {
+                    "id": reservation_id,
                     "user_id": user["user_id"],
                     "user_email": user["email"],
                     "username": user["username"],

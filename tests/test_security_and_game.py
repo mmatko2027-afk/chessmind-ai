@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -249,7 +250,6 @@ class SecurityAndGameTests(unittest.TestCase):
         self.assertFalse(ok1)
         self.assertIn("персональний ліміт", msg1 or "")
         self.assertTrue(ok2)
-
         with self.assertRaises(ProviderError) as ctx_err:
             gw.generate_coach_response(
                 {"bestmove_san": "e4", "legal_moves_san": ["e4"], "legal_moves_uci": ["e2e4"]},
@@ -258,6 +258,39 @@ class SecurityAndGameTests(unittest.TestCase):
                 request_id="req-q",
             )
         self.assertEqual(ctx_err.exception.kind, "budget_exceeded")
+
+    def test_atomic_quota_reservation_allows_only_one_concurrent_request(self) -> None:
+        user = self._make_user()
+        self.database.update_quotas({
+            "daily_request_limit": 1,
+            "monthly_request_limit": 1,
+            "per_user_daily_request_limit": 1,
+        })
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(
+                lambda index: self.database.reserve_ai_quota(user["user_id"], f"reserve-{index}"),
+                range(8),
+            ))
+        self.assertEqual(sum(1 for ok, _ in results if ok), 1)
+
+    def test_quota_reservation_enforces_boundary_and_releases_unused_budget(self) -> None:
+        user = self._make_user()
+        self.database.update_quotas({"daily_request_limit": 1, "monthly_request_limit": 1,
+                                     "per_user_daily_request_limit": 1})
+        self.assertEqual(self.database.reserve_ai_quota(user["user_id"], "boundary-1"), (True, None))
+        self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "boundary-2")[0])
+        self.database.release_ai_quota("boundary-1", user["user_id"])
+        self.assertEqual(self.database.reserve_ai_quota(user["user_id"], "boundary-3"), (True, None))
+
+    def test_duplicate_usage_recording_is_idempotent_and_settles_reservation(self) -> None:
+        user = self._make_user()
+        self.assertTrue(self.database.reserve_ai_quota(user["user_id"], "duplicate-1")[0])
+        event = {"id": "duplicate-1", "user_id": user["user_id"], "provider": "gemini",
+                 "model": "m1", "cost": 0.001, "success": True, "request_id": "duplicate"}
+        self.database.record_ai_usage(event)
+        self.database.record_ai_usage(event)
+        self.assertEqual(self.database.get_user_quota_status(user["user_id"])["daily_requests_used"], 1)
+        self.assertIsNone(self.database.get_ai_reservation_budget("duplicate-1", user["user_id"]))
 
     def test_routing_persistence_and_answer_move_validation(self) -> None:
         saved = self.database.update_routing_config(

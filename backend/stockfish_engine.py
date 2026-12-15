@@ -465,6 +465,8 @@ def evaluate_player_move(
         quality = "blunder"
         note = f"Грубий зівок {san} (-{(cp_loss / 100):.2f} п.)! Найкращим був хід {bestmove or '—'}."
 
+    # evaluate_position normalizes UCI scores to White's perspective even
+    # when the resulting position has Black to move.
     eval_white_cp = int(round((post_eval.get("evaluation") or 0.0) * 100))
     return {
         "ply": ply,

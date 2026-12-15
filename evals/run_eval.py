@@ -44,6 +44,12 @@ def normalize_move_token(move: str) -> str:
     return move.strip().replace("0-0-0", "O-O-O").replace("0-0", "O-O").rstrip("+#")
 
 
+def is_provider_unavailability(error: Exception) -> bool:
+    return getattr(error, "kind", None) in {
+        "rate_limit", "provider_unavailable", "timeout", "circuit_open"
+    } or getattr(error, "status_code", None) in {429, 503, 504}
+
+
 def call_with_rate_limit_retry(
     request: Callable[[], dict[str, Any]],
     *,
@@ -276,7 +282,7 @@ def report(
             str((result.get("judge") or {}).get("mentions_threat_or_plan", "-")),
             str((result.get("judge") or {}).get("aligns_with_engine_pv", "-")),
             str((result.get("judge") or {}).get("clarity_score", "-")),
-            "PASS" if result["passed"] else "FAIL",
+            "PASS" if result["passed"] else result.get("status", "FAIL").upper(),
             "; ".join(result.get("errors", [])).replace("\r", " ").replace("\n", " "),
         ]
         lines.append(
@@ -542,6 +548,8 @@ def main() -> int:
             result["passed"] = not result["errors"]
         except ProviderError as exc:
             result["errors"].append(f"{exc.kind}: {exc.message}")
+            if is_provider_unavailability(exc):
+                result["status"] = "unavailable"
         except (KeyError, TypeError, ValueError) as exc:
             result["errors"].append(f"Invalid evaluation case or response: {exc}")
         results.append(result)
@@ -551,6 +559,8 @@ def main() -> int:
         "model": PRIMARY_TEXT_MODEL,
         "judge_model": judge_model,
         "passed": sum(1 for result in results if result["passed"]),
+        "unavailable": sum(1 for result in results if result.get("status") == "unavailable"),
+        "status": "unavailable" if any(result.get("status") == "unavailable" for result in results) else "completed",
         "total": len(results),
         "results": results,
     }
