@@ -11,7 +11,7 @@ import express, { type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { hasExplicitLiveRecommendation, isLiveOutputVerifiable } from './src/utils/liveChessValidation.js';
 import { consumeRateLimit, type RateLimitEntry } from './src/utils/apiRateLimit.js';
-import { SECURITY_HEADERS } from './src/utils/securityHeaders.js';
+import { DEVELOPMENT_SECURITY_HEADERS, SECURITY_HEADERS } from './src/utils/securityHeaders.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -311,8 +311,11 @@ async function startServer() {
       : trustProxy.split(',').map((range) => range.trim()).filter(Boolean));
 
   const rateLimits = new Map<string, RateLimitEntry>();
+  const distPath = path.resolve(__dirname, 'dist');
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distPath);
+  const securityHeaders = isProd ? SECURITY_HEADERS : DEVELOPMENT_SECURITY_HEADERS;
   app.use((req, res, next) => {
-    for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+    for (const [name, value] of Object.entries(securityHeaders)) res.setHeader(name, value);
 
     const route = req.path;
     const identity = req.ip || req.socket.remoteAddress || 'unknown';
@@ -346,9 +349,6 @@ async function startServer() {
   // Proxy REST, SSE telemetry, PDF exports, and Health directly to Python backend
   app.all('/health', proxyToPython);
   app.use('/api', proxyToPython);
-
-  const distPath = path.resolve(__dirname, 'dist');
-  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distPath);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

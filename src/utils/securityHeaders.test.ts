@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SECURITY_HEADERS } from './securityHeaders';
+import { DEVELOPMENT_SECURITY_HEADERS, SECURITY_HEADERS } from './securityHeaders';
 
 describe('production security header policy', () => {
   it('sets content sniffing, referrer, and frame protections', () => {
@@ -17,5 +17,12 @@ describe('production security header policy', () => {
     expect(policy).toContain('https://fonts.gstatic.com');
     expect(policy).toContain('connect-src \'self\' ws: wss:');
     expect(policy).toContain('img-src \'self\' data: blob:');
+    expect(policy).toContain("worker-src 'self' blob:");
+  });
+
+  it('allows the React Refresh preamble only in development', () => {
+    const policy = DEVELOPMENT_SECURITY_HEADERS['Content-Security-Policy'];
+    expect(policy).toContain("script-src 'self' 'unsafe-inline'");
+    expect(SECURITY_HEADERS['Content-Security-Policy']).not.toContain("script-src 'self' 'unsafe-inline'");
   });
 });
