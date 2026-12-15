@@ -341,7 +341,7 @@ def create_game(user: dict[str, Any], body: dict[str, Any], request_id: str) -> 
         "playstyle": playstyle,
         "resolved_playstyle": resolved_playstyle,
         "opponent": opponent,
-        "engine_label": "Maia-style / Stockfish 19" if opponent == "maia" else "Stockfish 19",
+        "engine_label": "Adaptive Stockfish 19" if opponent == "maia" else "Stockfish 19",
         "adaptive_elo": adaptive_elo,
         "custom_elo": custom_elo,
         "player_color": player_color,
@@ -422,7 +422,7 @@ def apply_player_move(game: dict[str, Any], uci_move: str, user_id: str, request
         # the lock, so refresh the snapshot before applying the move.
         latest_game = db.get_game(game["game_id"])
         if latest_game is None:
-            raise ValueError("РџР°СЂС‚С–СЋ РЅРµ Р·РЅР°Р№РґРµРЅРѕ.")
+            raise ValueError("Партію не знайдено.")
         game.clear()
         game.update(latest_game)
         return _apply_player_move_unlocked(game, uci_move, user_id, request_id)

@@ -583,7 +583,7 @@ def compute_engine_reply(game: dict[str, Any], request_id: str = "-") -> dict[st
         uci_elo = 1320
         temperature = 340.0
         window_cp = 450
-        engine_label = "Maia-style / Stockfish 19 (Початківець)"
+        engine_label = "Adaptive Stockfish 19 (Початківець)"
     elif level == "intermediate":
         depth = 3
         multi_pv = 5
@@ -591,7 +591,7 @@ def compute_engine_reply(game: dict[str, Any], request_id: str = "-") -> dict[st
         uci_elo = max(1320, min(1600, adaptive_elo))
         temperature = 200.0
         window_cp = 250
-        engine_label = f"Maia-style / Stockfish 19 ({adaptive_elo})"
+        engine_label = f"Adaptive Stockfish 19 ({adaptive_elo})"
     elif level == "advanced":
         depth = 13
         multi_pv = 2

@@ -21,6 +21,13 @@ describe('Live chess recommendation validation', () => {
     expect(hasExplicitLiveRecommendation('I recommend e4.')).toBe(true);
   });
 
+  it('recognizes Ukrainian piece names and square descriptions', () => {
+    expect(validateLiveRecommendation('Рекомендую кінь f3.', startFen)).toMatchObject({ legal: true, san: 'Nf3' });
+    const openFen = '4k3/8/8/8/8/8/8/4KB2 w - - 0 1';
+    expect(validateLiveRecommendation('Слон на c4.', openFen)).toMatchObject({ legal: true, san: 'Bc4' });
+    expect(validateLiveRecommendation('Тура на h8.', startFen)?.legal).toBe(false);
+  });
+
   it('validates indirect language and every move in a multi-move recommendation', () => {
     expect(validateLiveRecommendation('You should consider e4.', startFen)).toMatchObject({ legal: true, san: 'e4' });
     expect(validateLiveRecommendations('You can play e4 or d4.', startFen)).toEqual([

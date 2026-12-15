@@ -135,7 +135,9 @@ def transcribe_audio(
                 audio_bytes = len(base64.b64decode(audio_base64, validate=True))
             except (ValueError, TypeError):
                 audio_bytes = len(audio_base64)
-            input_tokens = max(1, math.ceil(audio_bytes / 2))
+            # Approximate audio usage from duration at ~32 tokens/sec for PCM;
+            # this is a budgeting estimate, never an exact token count.
+            input_tokens = max(1, math.ceil(audio_bytes / 1000))
             output_tokens = max(1, math.ceil(len(text) / 2))
 
         return {
@@ -220,7 +222,9 @@ def speak_text(
                         output_bytes = len(base64.b64decode(audio_data, validate=True))
                     except (ValueError, TypeError):
                         output_bytes = len(audio_data)
-                    output_tokens = max(1, math.ceil(output_bytes / 4))
+                    # Audio tokenization is provider-specific; use a clearly
+                    # approximate duration proxy instead of bytes-as-tokens.
+                    output_tokens = max(1, math.ceil(output_bytes / 1000))
                 return {
                     "audio_base64": audio_data,
                     "mime_type": inline.get("mimeType") or "audio/wav",

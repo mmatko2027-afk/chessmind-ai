@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
+import { Chess } from 'chess.js';
 import {
   Send,
   Sparkles,
@@ -80,7 +81,18 @@ export function CoachPanel({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speechError, setSpeechError] = useState<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const answerAudioRef = useRef<HTMLAudioElement | null>(null);
   const sfEval = game?.engine_eval;
+  let liveBestmoveSan: string | null = null;
+  if (game?.fen && sfEval?.bestmove) {
+    try {
+      const board = new Chess(game.fen);
+      const uci = sfEval.bestmove.match(/^([a-h][1-8])([a-h][1-8])([qrbn])?$/i);
+      liveBestmoveSan = uci
+        ? board.move({ from: uci[1], to: uci[2], promotion: uci[3]?.toLowerCase() }).san
+        : sfEval.bestmove;
+    } catch { liveBestmoveSan = null; }
+  }
   const evaluationSourceLabel = sfEval?.source?.includes('stockfish')
     ? 'Stockfish'
     : sfEval?.source?.includes('cloud') || sfEval?.source?.includes('lichess')
@@ -102,7 +114,7 @@ export function CoachPanel({
     fen: game?.fen,
     level: game?.level,
     lastMistake: game?.last_player_feedback?.note ?? null,
-    bestmoveSan: sfEval?.bestmove ?? null,
+    bestmoveSan: liveBestmoveSan,
     evaluation: sfEval?.evaluation ?? null,
     mate: sfEval?.mate ?? null,
   });
@@ -167,6 +179,9 @@ export function CoachPanel({
 
   const handleSpeakAnswer = async () => {
     if (!coachResponse?.answer) return;
+    window.speechSynthesis?.cancel();
+    answerAudioRef.current?.pause();
+    answerAudioRef.current = null;
     setSpeechError(null);
     setIsSpeaking(true);
     try {
@@ -186,6 +201,7 @@ export function CoachPanel({
       }
       if (data.audio_base64 && data.mime_type) {
         const audio = new Audio(`data:${data.mime_type};base64,${data.audio_base64}`);
+        answerAudioRef.current = audio;
         await audio.play();
       } else if (data.fallback_tts && 'speechSynthesis' in window) {
         const utterance = new SpeechSynthesisUtterance(coachResponse.answer);

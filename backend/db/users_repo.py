@@ -222,6 +222,10 @@ class UsersRepoMixin:
     def save_refresh_token(self, token_hash: str, user_id: str, expires_at_iso: str) -> None:
             with self._lock:
                 self._conn.execute(
+                    "DELETE FROM refresh_tokens WHERE expires_at <= ?",
+                    (utc_now_iso(),),
+                )
+                self._conn.execute(
                     "INSERT OR REPLACE INTO refresh_tokens (token_hash, user_id, expires_at, revoked, created_at) VALUES (?, ?, ?, 0, ?)",
                     (token_hash, user_id, expires_at_iso, utc_now_iso()),
                 )

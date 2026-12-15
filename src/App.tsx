@@ -493,7 +493,6 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           game_id: game.game_id,
-          auto_fallback: autoFallback,
         }),
       });
       const data = await res.json();

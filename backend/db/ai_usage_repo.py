@@ -243,7 +243,10 @@ class AiUsageRepoMixin:
                         raise ValueError("monthly")
                     if u_count >= int(quotas["per_user_daily_request_limit"]) or u_remaining <= 0:
                         raise ValueError("user")
-                    reserve_cost = min(d_remaining, m_remaining, u_remaining)
+                    # Bound each in-flight operation so one session cannot lock
+                    # the shared daily/monthly budget while it is still running.
+                    per_request_cap = float(quotas["daily_budget_usd"]) / max(1, int(quotas["daily_request_limit"]))
+                    reserve_cost = min(d_remaining, m_remaining, u_remaining, per_request_cap)
                     self._conn.execute(
                         "INSERT INTO ai_quota_reservations VALUES (?, ?, ?, ?, ?, ?)",
                         (reservation_id, user_id, today, month, reserve_cost, utc_now_iso()),

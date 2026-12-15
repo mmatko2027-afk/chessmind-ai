@@ -124,19 +124,14 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
             "supported": supported,
             "source": source,
         })
-    mentioned_moves = [
-        match.group(0)
-        for match in SAN_MENTION_RE.finditer(combined_text)
-    ]
-
     unverified_moves = []
 
-    for move in mentioned_moves:
+    for match in SAN_MENTION_RE.finditer(combined_text):
+        move = match.group(0)
         normalized = _normalize_move(move).rstrip("+#")
 
-        match = SAN_MENTION_RE.search(combined_text, max(0, combined_text.find(move)))
-        context_start = max(0, (match.start() if match else 0) - 24)
-        context_end = (match.end() if match else len(combined_text)) + 24
+        context_start = max(0, match.start() - 24)
+        context_end = match.end() + 24
         if (
             is_unverified_move(
                 move,

@@ -39,6 +39,8 @@ const API_RATE_LIMITS = {
   ai: { limit: configuredPositiveInteger('API_AI_RATE_LIMIT', 30), windowMs: configuredPositiveInteger('API_AI_RATE_WINDOW_MS', 60_000) },
   expensive: { limit: configuredPositiveInteger('API_EXPENSIVE_RATE_LIMIT', 20), windowMs: configuredPositiveInteger('API_EXPENSIVE_RATE_WINDOW_MS', 60_000) },
 } as const;
+const WS_MESSAGE_RATE_LIMIT = configuredPositiveInteger('WS_MESSAGE_RATE_LIMIT', 40);
+const wsMessageRates = new Map<string, RateLimitEntry>();
 
 let pythonProc: ChildProcess | null = null;
 let restartAttempts = 0;
@@ -214,6 +216,8 @@ function extractWsAuthHeaders(req: http.IncomingMessage): {
 
   if (req.headers.cookie) {
     headers.cookie = req.headers.cookie;
+    const accessCookie = req.headers.cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith('chessmind_access='));
+    if (accessCookie && !headers.authorization) headers.authorization = `Bearer ${decodeURIComponent(accessCookie.slice('chessmind_access='.length))}`;
   }
 
   const protocols = String(
@@ -239,7 +243,7 @@ function extractWsAuthHeaders(req: http.IncomingMessage): {
     headers.cookie = req.headers.cookie;
   }
 
-  return { headers, token: headers.authorization ? 'provided' : '' };
+  return { headers, token: headers.authorization?.slice('Bearer '.length) || '' };
 }
 
 function sanitizeLiveContextText(value: unknown, maxLength: number): string {
@@ -297,7 +301,13 @@ async function startServer() {
   // The application is directly reachable unless a trusted proxy topology is
   // explicitly configured. Do not accept client-supplied X-Forwarded-For as
   // the source IP used by login rate limiting.
-  app.set('trust proxy', false);
+  const trustProxy = (process.env.TRUST_PROXY || '').trim();
+  const proxyHopCount = /^\d+$/.test(trustProxy) ? Number(trustProxy) : null;
+  app.set('trust proxy', !trustProxy || trustProxy === 'false' || trustProxy === 'true'
+    ? false
+    : proxyHopCount !== null
+      ? proxyHopCount
+      : trustProxy.split(',').map((range) => range.trim()).filter(Boolean));
 
   const rateLimits = new Map<string, RateLimitEntry>();
   app.use((req, res, next) => {
@@ -377,7 +387,7 @@ async function startServer() {
       ws.close(1008, 'Game id is required');
       return;
     }
-    const { headers } = extractWsAuthHeaders(req);
+    const { headers, token } = extractWsAuthHeaders(req);
 
     try {
       const authRes = await callPythonJson<{
@@ -409,6 +419,15 @@ async function startServer() {
         ws.close();
         return;
       }
+      if (token) {
+        try {
+          const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as { exp?: number };
+          const delay = Number(payload.exp) * 1000 - Date.now();
+          if (!Number.isFinite(delay) || delay <= 0) throw new Error('expired');
+          const expiryTimer = setTimeout(() => ws.close(1008, 'Authentication expired'), delay);
+          ws.once('close', () => clearTimeout(expiryTimer));
+        } catch { ws.close(1008, 'Invalid authentication token'); return; }
+      }
       ws.send(JSON.stringify({ type: 'game_state', payload: authRes.data.game }));
     } catch {
       ws.close(1011, 'Python backend unavailable');
@@ -416,6 +435,11 @@ async function startServer() {
     }
 
     ws.on('message', async (raw) => {
+      const rateKey = req.socket.remoteAddress || 'unknown';
+      if (!consumeRateLimit(wsMessageRates, rateKey, WS_MESSAGE_RATE_LIMIT, 60_000).allowed) {
+        ws.close(1008, 'Message rate limit exceeded');
+        return;
+      }
       try {
         const msg = JSON.parse(raw.toString()) as { type?: string; move?: string };
         if (msg.type === 'sync') {
@@ -505,6 +529,29 @@ async function startServer() {
     let assistantTranscript = '';
     let assistantAudio: string[] = [];
     let liveBudgetCheck: Promise<boolean> = Promise.resolve(true);
+    const { token } = extractWsAuthHeaders(req);
+    const queuedMessages: Buffer[] = [];
+    let handleLiveMessage: ((raw: Buffer) => void) | null = null;
+    const rateKey = req.socket.remoteAddress || 'unknown';
+    clientWs.on('message', (raw) => {
+      if (!consumeRateLimit(wsMessageRates, rateKey, WS_MESSAGE_RATE_LIMIT, 60_000).allowed) {
+        clientWs.close(1008, 'Message rate limit exceeded'); return;
+      }
+      const frame = typeof raw === 'string'
+        ? Buffer.from(raw)
+        : Buffer.concat(Array.isArray(raw) ? raw : [Buffer.from(raw as ArrayBuffer)]);
+      if (handleLiveMessage) handleLiveMessage(frame);
+      else if (queuedMessages.length < 8) queuedMessages.push(frame);
+    });
+    let tokenExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+    if (token) {
+      try {
+        const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as { exp?: number };
+        const delay = Number(payload.exp) * 1000 - Date.now();
+        if (!Number.isFinite(delay) || delay <= 0) throw new Error('expired');
+        tokenExpiryTimer = setTimeout(() => clientWs.close(1008, 'Authentication expired'), delay);
+      } catch { clientWs.close(1008, 'Invalid authentication token'); return; }
+    }
 
     const releaseUser = () => {
       if (userId) activeLiveUsers.delete(userId);
@@ -551,8 +598,9 @@ async function startServer() {
           await callPythonJson('POST', '/internal/ws/live/usage', headers, {
             session_id: liveReservationId,
             usageMetadata: {
-              promptTokenCount: Math.max(1, Math.ceil(liveInputAudioBytes / 2)),
-              responseTokenCount: Math.max(1, Math.ceil(liveOutputAudioBytes / 4)),
+              // Rough duration proxy; audio tokenization is provider-specific.
+              promptTokenCount: Math.max(1, Math.ceil(liveInputAudioBytes / 1000)),
+              responseTokenCount: Math.max(1, Math.ceil(liveOutputAudioBytes / 1000)),
             },
             usage_basis: 'estimated',
             duration_ms: sessionStartedAt ? Date.now() - sessionStartedAt : 0,
@@ -568,6 +616,7 @@ async function startServer() {
     };
 
     clientWs.once('close', () => {
+      if (tokenExpiryTimer) clearTimeout(tokenExpiryTimer);
       if (sessionTimer) clearTimeout(sessionTimer);
       closeSession();
       releaseUser();
@@ -792,7 +841,7 @@ async function startServer() {
       return;
     }
 
-    clientWs.on('message', async (raw) => {
+    handleLiveMessage = (raw) => { void (async () => {
       if (!liveSession) return;
       try {
         const msg = JSON.parse(raw.toString()) as {
@@ -899,7 +948,8 @@ async function startServer() {
       } catch {
         // Ignore malformed or unsupported frames.
       }
-    });
+    })(); };
+    for (const queued of queuedMessages.splice(0)) handleLiveMessage(queued);
   });
 
   server.on('upgrade', (request, socket, head) => {

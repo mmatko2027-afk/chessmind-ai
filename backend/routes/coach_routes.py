@@ -84,6 +84,8 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
                 request_id=req_id,
             )
             handler._send_json(200, res, request_id=req_id)
+        except ValueError as exc:
+            handler._send_error(422, "validation_error", str(exc), req_id)
         except ProviderError as pe:
             handler._send_error(pe.status_code, pe.kind, pe.message, req_id, retryable=pe.retryable)
         return True

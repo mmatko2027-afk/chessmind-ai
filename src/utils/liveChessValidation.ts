@@ -2,7 +2,8 @@ import { Chess } from 'chess.js';
 
 export type LiveRecommendation = { move: string; legal: boolean; san?: string };
 
-const CUE_RE = /\b(?:recommend(?:ation)?|suggest|play|try|consider|should|could|can|go with|go for|choose|best move|would play|would choose)\b|рекомендую|зіграй|зіграйте|спробуй|можна зіграти|кращий хід|кращий варіант/giu;
+const CUE_RE = /\b(?:recommend(?:ation)?|suggest|play|try|consider|should|could|can|go with|go for|choose|best move|would play|would choose)\b|рекомендую|рекомендуй|зіграй|зіграйте|спробуй|можна зіграти|кращий хід|кращий варіант/giu;
+const UKRAINIAN_MOVE_RE = /(король|ферзь|тура|слон|кінь|пішак)\s+(?:на\s+)?([a-h][1-8])\b/giu;
 const MOVE_RE = /(?<![a-z0-9])(?:O-O(?:-O)?[+#]?|0-0(?:-0)?[+#]?|[KQRBN]?[a-h]?[1-8]?x[a-h][1-8](?:=[QRBN])?[+#]?|[KQRBN]?[a-h]?[1-8]?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8][a-h][1-8][qrbn]?)(?![a-z0-9])/giu;
 const BEST_AFTER_MOVE_RE = /((?:O-O(?:-O)?|0-0(?:-0)?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8][a-h][1-8][qrbn]?))\s+(?:is|looks|seems)\s+(?:the\s+)?(?:best|strongest|recommended|good|strong|natural)\b/giu;
 
@@ -17,6 +18,7 @@ function explicitMoveCandidates(text: string): string[] {
       if (/^\s*(?:not|never|avoid)\b/i.test(segment)) continue;
       for (const match of segment.matchAll(MOVE_RE)) {
         const prefix = segment.slice(0, match.index ?? 0).slice(-32);
+        if (/(?:король|ферзь|тура|слон|кінь|пішак)\s+(?:на\s+)?$/iu.test(prefix)) continue;
         // Exclude moves explicitly framed as history or as something to avoid.
         if (/\b(?:after|before|earlier|previously|played|plays|responded with|last move|not|never|avoid)\s*$/i.test(prefix)) continue;
         found.push(match[0]);
@@ -31,6 +33,10 @@ function explicitMoveCandidates(text: string): string[] {
     }
   }
   for (const match of text.matchAll(BEST_AFTER_MOVE_RE)) found.push(match[1]);
+  for (const match of text.matchAll(UKRAINIAN_MOVE_RE)) {
+    const piece = ({ король: 'K', ферзь: 'Q', тура: 'R', слон: 'B', кінь: 'N', пішак: '' } as Record<string, string>)[match[1].toLowerCase()];
+    found.push(`${piece}${match[2]}`);
+  }
   return [...new Set(found)];
 }
 

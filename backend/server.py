@@ -253,7 +253,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                         "extra": {
                             "chess_engine": "python-chess-core + chess.js",
                             "stockfish_api": "local-stockfish-19-wasm + lichess-fallback",
-                            "maia_engine": "maia-style (stockfish-19-multipv-softmax)",
+                            "maia_engine": "Adaptive Stockfish 19 (MultiPV softmax sampling)",
                             "voice_models": f"{GEMINI_VOICE_MODEL} + {GEMINI_STT_MODEL} + {GEMINI_TTS_MODEL}",
                         },
                         "uptime_s": int(time.time() - STARTED_AT),

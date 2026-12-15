@@ -154,6 +154,36 @@ class SecurityAndGameTests(unittest.TestCase):
         self.assertEqual(h3.status_code, 401)
         self.assertEqual(h3.payload["error"]["kind"], "expired_refresh")
 
+    def test_issuing_refresh_token_cleans_expired_records(self) -> None:
+        user = self._make_user()
+        expired_hash = hash_token("old-refresh")
+        past_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+        self.database.save_refresh_token(expired_hash, user["user_id"], past_iso)
+        future_iso = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        self.database.save_refresh_token(hash_token("new-refresh"), user["user_id"], future_iso)
+        self.assertIsNone(self.database.get_refresh_token(expired_hash))
+
+    def test_global_quota_reservation_is_capped_per_request(self) -> None:
+        first = self._make_user()
+        second = self._make_user()
+        self.database.update_quotas({
+            "daily_budget_usd": 0.40, "monthly_budget_usd": 1.0,
+            "per_user_daily_budget_usd": 0.40,
+            "daily_request_limit": 4, "monthly_request_limit": 20,
+            "per_user_daily_request_limit": 10,
+        })
+        self.assertTrue(self.database.reserve_ai_quota(first["user_id"], "fairness-one")[0])
+        self.assertAlmostEqual(self.database.get_ai_reservation_budget("fairness-one", first["user_id"]), 0.10)
+        self.assertTrue(self.database.reserve_ai_quota(second["user_id"], "fairness-two")[0])
+
+    def test_invalid_coach_fen_returns_422(self) -> None:
+        player = self._make_user()
+        handler = FakeHandler(body={"position": "not-a-fen", "question": "What now?"})
+        with patch("backend.routes.coach_routes.chess_service.explain_position", side_effect=ValueError("Invalid FEN")):
+            handle_coach_routes(handler, "POST", "/api/coach/explain", {}, player, "fen-test")
+        self.assertEqual(handler.status_code, 422)
+        self.assertEqual(handler.payload["error"]["kind"], "validation_error")
+
     def test_login_rate_limit_uses_forwarded_client_ip(self) -> None:
         self._make_user(email="rate@example.test")
         self._make_user(email="other-rate@example.test")
