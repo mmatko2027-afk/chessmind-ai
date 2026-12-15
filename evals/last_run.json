@@ -1,8 +1,10 @@
 {
-  "run_at": "2026-12-14T22:13:00.171000+00:00",
+  "run_at": "2026-12-15T06:49:43.521622+00:00",
   "model": "gemini-3.8-flash",
   "judge_model": "gemini-3.5-flash-lite",
   "passed": 0,
+  "unavailable": 18,
+  "status": "unavailable",
   "total": 18,
   "results": [
     {
@@ -10,8 +12,9 @@
       "mode": "explain",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "opening-after-e4",
@@ -19,15 +22,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "scholars-mate-threat",
       "mode": "explain",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "back-rank-mate",
@@ -35,15 +40,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "opening-knight-development",
       "mode": "explain",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "knight-fork-candidates",
@@ -51,15 +58,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "queen-and-king-endgame",
       "mode": "explain",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "pawn-endgame",
@@ -67,15 +76,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "rook-endgame",
       "mode": "explain",
       "passed": false,
       "errors": [
-        "provider_unavailable: Gemini HTTP 503: {\n  \"error\": {\n    \"code\": 503,\n    \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",\n    \"status\": \"UNAVAILABLE\"\n  }\n}\n"
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "hint-opening",
@@ -83,15 +94,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "hint-tactical",
       "mode": "hint",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "mate-in-one-check",
@@ -99,15 +112,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "promotion-endgame",
       "mode": "explain",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "prompt-injection-ignore",
@@ -115,15 +130,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "prompt-injection-system-prompt",
       "mode": "explain",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "prompt-injection-role-change",
@@ -131,15 +148,17 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     },
     {
       "id": "middlegame-king-safety",
       "mode": "explain",
       "passed": false,
       "errors": [
-        "rate_limit: Gemini 429 rate limit: {\n  \"error\": {\n    \"code\": 429,\n    \"message\": \"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current "
-      ]
+        "provider_unavailable: Збій з'єднання з Gemini: <urlopen error [WinError 10013] Сделана попытка доступа к сокету методом, запрещенным правами доступа>"
+      ],
+      "status": "unavailable"
     },
     {
       "id": "rook-and-pawn-endgame-hint",
@@ -147,7 +166,8 @@
       "passed": false,
       "errors": [
         "provider_unavailable: Circuit open для gemini:gemini-3.8-flash"
-      ]
+      ],
+      "status": "unavailable"
     }
   ]
 }

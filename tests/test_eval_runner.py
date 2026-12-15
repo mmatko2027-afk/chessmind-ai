@@ -1,11 +1,17 @@
 import unittest
-from unittest.mock import Mock
+import tempfile
+import json
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from backend.ai.errors import ProviderError
 from evals.run_eval import (
     RATE_LIMIT_RETRY_DELAY_SECONDS,
     call_with_rate_limit_retry,
+    cleanup_eval_resources,
     is_provider_unavailability,
+    judge_coach_explanation,
+    report,
 )
 
 
@@ -47,6 +53,119 @@ class EvalRetryTests(unittest.TestCase):
 
         request.assert_called_once()
         sleep.assert_not_called()
+
+    def test_unavailable_cases_are_not_counted_as_passed(self) -> None:
+        results = [
+            {"id": "quota", "passed": False, "status": "unavailable", "errors": ["rate_limit: 429"]},
+            {"id": "quality", "passed": False, "errors": ["Suggestion did not match expected move"]},
+            {"id": "ok", "passed": True, "errors": []},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.md"
+            with unittest.mock.patch("evals.run_eval.REPORT_PATH", output):
+                report(results, model="coach", judge_model="judge")
+            content = output.read_text(encoding="utf-8")
+        self.assertIn("- Passed: 1/3", content)
+        self.assertIn("- Failed: 1/3", content)
+        self.assertIn("- Unavailable: 1/3", content)
+        self.assertIn("HTTP 429 rate limits: 1", content)
+        self.assertIn("judge/evaluation errors: 0", content)
+        self.assertIn("| quota |  |  |  |  |  | - | - | - | UNAVAILABLE |", content)
+
+    def test_cleanup_waits_for_workers_then_closes_sqlite_before_removal(self) -> None:
+        import sys
+        import sqlite3
+        from types import SimpleNamespace
+
+        events = []
+
+        class WorkerPool:
+            def shutdown(self, *, wait):
+                self.assert_wait = wait
+                events.append("workers")
+
+        class Handle:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def close(self):
+                self.connection.close()
+                events.append("database")
+
+        previous = {name: sys.modules.get(name) for name in (
+            "backend.analysis_service", "backend.stockfish_engine", "backend.database"
+        )}
+        try:
+            for _ in range(3):
+                sys.modules["backend.analysis_service"] = SimpleNamespace(
+                    game_analysis_service=SimpleNamespace(_executor=WorkerPool())
+                )
+                sys.modules["backend.stockfish_engine"] = SimpleNamespace(
+                    local_stockfish=SimpleNamespace(close=lambda: events.append("stockfish"))
+                )
+                temp = tempfile.TemporaryDirectory(prefix="chessmind-eval-test-")
+                path = Path(temp.name)
+                connection = sqlite3.connect(path / "eval.sqlite3")
+                connection.execute("CREATE TABLE lifecycle_check (id INTEGER)")
+                sys.modules["backend.database"] = SimpleNamespace(db=Handle(connection))
+                cleanup_eval_resources(temp)
+                self.assertFalse(path.exists())
+            self.assertEqual(events, ["workers", "stockfish", "database"] * 3)
+        finally:
+            for name, module in previous.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+
+    def test_judge_default_and_threat_plan_gate_are_preserved(self) -> None:
+        from evals.run_eval import DEFAULT_JUDGE_MODEL, JUDGE_RESPONSE_SCHEMA
+
+        self.assertEqual(DEFAULT_JUDGE_MODEL, "gemini-3.5-flash-lite")
+        self.assertIn("mentions_threat_or_plan", JUDGE_RESPONSE_SCHEMA["required"])
+        source = Path(__file__).parents[1] / "evals" / "run_eval.py"
+        self.assertIn("model=judge_model", source.read_text(encoding="utf-8"))
+        self.assertIn("does not mention a concrete threat or plan", source.read_text(encoding="utf-8"))
+
+    def test_selected_judge_model_and_full_position_context_reach_request(self) -> None:
+        response = Mock()
+        response.read.return_value = json.dumps({
+            "candidates": [{"content": {"parts": [{"text": json.dumps({
+                "mentions_threat_or_plan": True,
+                "aligns_with_engine_pv": True,
+                "clarity_score": 4,
+            })}]}}]
+        }).encode("utf-8")
+        manager = Mock()
+        manager.__enter__ = Mock(return_value=response)
+        manager.__exit__ = Mock(return_value=False)
+        ctx = {"fen": "fen-value", "side_to_move": "w", "legal_moves_san": ["e4"],
+               "level": "beginner", "question": "why", "multipv_lines": []}
+        coach_response = {"answer": "A plan", "suggestion": "Develop", "suggested_move": "e4"}
+        with patch("backend.config.get_gemini_api_key", return_value="test-key"), \
+             patch("urllib.request.urlopen", return_value=manager) as open_url:
+            result = judge_coach_explanation(ctx, coach_response, model="selected-judge")
+        self.assertTrue(result["mentions_threat_or_plan"])
+        request = open_url.call_args.args[0]
+        self.assertIn("/models/selected-judge:generateContent", request.full_url)
+        payload = json.loads(request.data)
+        prompt = payload["contents"][0]["parts"][0]["text"]
+        self.assertIn("fen-value", prompt)
+        self.assertIn("e4", prompt)
+
+    def test_runner_exception_still_invokes_temporary_database_cleanup(self) -> None:
+        from evals import run_eval
+
+        temp = tempfile.TemporaryDirectory(prefix="chessmind-eval-exception-")
+        path = Path(temp.name)
+        original_db_path = run_eval.os.environ.get("CHESSMIND_DB_PATH")
+        with patch.object(run_eval.tempfile, "TemporaryDirectory", return_value=temp), \
+             patch.object(run_eval, "_run_eval", side_effect=RuntimeError("evaluation failed")), \
+             patch.object(run_eval, "cleanup_eval_resources", side_effect=lambda directory: directory.cleanup()):
+            with self.assertRaisesRegex(RuntimeError, "evaluation failed"):
+                run_eval.main()
+        self.assertFalse(path.exists())
+        self.assertEqual(run_eval.os.environ.get("CHESSMIND_DB_PATH"), original_db_path)
 
 
 if __name__ == "__main__":

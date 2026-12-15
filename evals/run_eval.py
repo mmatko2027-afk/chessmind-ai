@@ -19,6 +19,7 @@ REPORT_PATH = ROOT / "evals" / "report.md"
 CASE_DELAY_SECONDS = 7.0
 RATE_LIMIT_RETRY_DELAY_SECONDS = 30.0
 MANUAL_ANNOTATIONS_PATH = ROOT / "evals" / "manual_annotations.json"
+DEFAULT_JUDGE_MODEL = "gemini-3.5-flash-lite"
 
 JUDGE_RESPONSE_SCHEMA = {
     "type": "OBJECT",
@@ -92,7 +93,7 @@ def judge_coach_explanation(
     from backend.ai.errors import ProviderError
     from backend.config import get_gemini_api_key
 
-    judge_model = model or os.getenv("GEMINI_JUDGE_MODEL", "gemini-3.5-flash-lite")
+    judge_model = model or os.getenv("GEMINI_JUDGE_MODEL", DEFAULT_JUDGE_MODEL)
 
     api_key = get_gemini_api_key()
     if not api_key:
@@ -108,7 +109,11 @@ def judge_coach_explanation(
                 "cp": line.get("cp"),
             }
         )
+    legal_moves = ctx.get("legal_moves_san") or []
     prompt = (
+        f"FEN: {ctx.get('fen')}\n"
+        f"Side to move: {ctx.get('side_to_move')}\n"
+        f"Legal SAN moves (first 15): {', '.join(legal_moves[:15])}\n"
         "Оціни пояснення шахового тренера за трьома критеріями. "
         "Поверни лише JSON із заданою схемою.\n"
         f"Рівень учня: {ctx.get('level')}\n"
@@ -199,6 +204,22 @@ def report(
     blocked: str | None = None,
 ) -> None:
     passed = sum(1 for result in results if result["passed"])
+    unavailable = sum(1 for result in results if result.get("status") == "unavailable")
+    failed = sum(
+        1 for result in results
+        if not result["passed"] and result.get("status") != "unavailable"
+    )
+    all_errors = [error for result in results for error in result.get("errors", [])]
+    error_groups = {
+        "HTTP 429 rate limits": sum("rate_limit:" in error or "HTTP 429" in error for error in all_errors),
+        "HTTP 503/provider or circuit-breaker errors": sum(
+            "provider_unavailable:" in error or "HTTP 503" in error or "Circuit open" in error
+            for error in all_errors
+        ),
+        "timeouts": sum("timeout:" in error or "HTTP 504" in error for error in all_errors),
+        "invalid responses": sum("invalid_response:" in error for error in all_errors),
+        "judge/evaluation errors": sum("Judge" in error or "judge" in error for error in all_errors),
+    }
     validation_failures = [
         result["id"]
         for result in results
@@ -251,6 +272,8 @@ def report(
         f"- Judge model: `{judge_model}`",
         f"- Dataset cases: {len(results)}",
         f"- Passed: {passed}/{len(results)}",
+        f"- Failed: {failed}/{len(results)}",
+        f"- Unavailable: {unavailable}/{len(results)}",
     ]
     if average_clarity is not None:
         lines.append(f"- Average judge clarity: {average_clarity:.2f}/5")
@@ -264,6 +287,12 @@ def report(
         )
     if blocked:
         lines.extend(["", f"**Run blocked:** {blocked}"])
+    lines.append("")
+    lines.append("## Failure classification")
+    lines.append("")
+    for label, count in error_groups.items():
+        lines.append(f"- {label}: {count}")
+    lines.append("- Other failed cases are coach-quality or input/response-validation failures, not provider unavailability.")
     lines.extend(
         [
             "",
@@ -341,6 +370,26 @@ def report(
     REPORT_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def cleanup_eval_resources(temp_db_dir: tempfile.TemporaryDirectory[str]) -> None:
+    """Close workers and database handles before removing the evaluation database."""
+    analysis = sys.modules.get("backend.analysis_service")
+    stockfish = sys.modules.get("backend.stockfish_engine")
+    database = sys.modules.get("backend.database")
+    try:
+        if analysis is not None:
+            analysis.game_analysis_service._executor.shutdown(wait=True)
+    finally:
+        try:
+            if stockfish is not None:
+                stockfish.local_stockfish.close()
+        finally:
+            try:
+                if database is not None:
+                    database.db.close()
+            finally:
+                temp_db_dir.cleanup()
+
+
 def main() -> int:
     load_dotenv()
     sys.path.insert(0, str(ROOT))
@@ -348,13 +397,28 @@ def main() -> int:
     # Use a temporary database so evaluation never changes production data.
     temp_db_dir = tempfile.TemporaryDirectory(prefix="chessmind-eval-")
     eval_db_path = Path(temp_db_dir.name) / "eval.sqlite3"
+    previous_db_path = os.environ.get("CHESSMIND_DB_PATH")
     os.environ["CHESSMIND_DB_PATH"] = str(eval_db_path)
+
+    try:
+        return _run_eval()
+    finally:
+        try:
+            cleanup_eval_resources(temp_db_dir)
+        finally:
+            if previous_db_path is None:
+                os.environ.pop("CHESSMIND_DB_PATH", None)
+            else:
+                os.environ["CHESSMIND_DB_PATH"] = previous_db_path
+
+
+def _run_eval() -> int:
 
     from backend.ai.errors import ProviderError
     from backend.ai.coach_service import orchestrator
     from backend.ai.gateway import ai_gateway
     from backend.config import PRIMARY_TEXT_MODEL, get_gemini_api_key
-    judge_model = os.getenv("GEMINI_JUDGE_MODEL", "gemini-4-neon").strip()
+    judge_model = os.getenv("GEMINI_JUDGE_MODEL", DEFAULT_JUDGE_MODEL).strip()
 
     if not judge_model:
         raise ValueError("GEMINI_JUDGE_MODEL is empty.")
@@ -449,13 +513,20 @@ def main() -> int:
                 depth=10,
                 request_id=f"eval-{case['id']}",
             )
-            response = call_with_rate_limit_retry(
-                lambda: ai_gateway.generate_coach_response(
+            attempt_number = 0
+
+            def request_coach() -> dict[str, Any]:
+                nonlocal attempt_number
+                attempt_number += 1
+                return ai_gateway.generate_coach_response(
                     ctx,
                     user=user,
                     auto_fallback=False,
-                    request_id=f"eval-{case['id']}",
-                ),
+                    request_id=f"eval-{case['id']}-attempt-{attempt_number}",
+                )
+
+            response = call_with_rate_limit_retry(
+                request_coach,
                 provider_error_type=ProviderError,
             )
             result.update(
@@ -536,6 +607,10 @@ def main() -> int:
                         result["errors"].append(
                             "Judge: explanation does not align with Stockfish PV."
                         )
+                    if not judge.get("mentions_threat_or_plan"):
+                        result["errors"].append(
+                            "Judge: explanation does not mention a concrete threat or plan."
+                        )
                     if (
                         isinstance(judge.get("clarity_score"), int)
                         and not isinstance(judge.get("clarity_score"), bool)
@@ -559,6 +634,10 @@ def main() -> int:
         "model": PRIMARY_TEXT_MODEL,
         "judge_model": judge_model,
         "passed": sum(1 for result in results if result["passed"]),
+        "failed": sum(
+            1 for result in results
+            if not result["passed"] and result.get("status") != "unavailable"
+        ),
         "unavailable": sum(1 for result in results if result.get("status") == "unavailable"),
         "status": "unavailable" if any(result.get("status") == "unavailable" for result in results) else "completed",
         "total": len(results),
