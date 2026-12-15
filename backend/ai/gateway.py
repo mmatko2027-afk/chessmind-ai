@@ -342,6 +342,7 @@ class AIGateway:
                         "output_tokens": out_tok,
                         "cost": cost,
                         "stockfish_hint": ctx.get("bestmove_san") or ctx.get("bestmove_uci"),
+                        "evaluation_source": ctx.get("evaluation_source", "unknown"),
                         "prompt_version": PROMPT_VERSION,
                         "suggestion_valid": res["suggestion_valid"],
                         "matches_stockfish": res["matches_stockfish"],
@@ -389,6 +390,9 @@ class AIGateway:
                         break
 
                     total_retries += 1
+                except Exception:
+                    db.release_ai_quota(reservation_id, user["user_id"])
+                    raise
 
         if last_err:
             raise last_err
@@ -473,5 +477,10 @@ class AIGateway:
                     "request_id": request_id,
                 }
             )
+            raise
+        except Exception:
+            # No usage is available for an unexpected transport/decoding error.
+            # Release the reservation so it does not consume quota until expiry.
+            db.release_ai_quota(reservation_id, user["user_id"])
             raise
 ai_gateway = AIGateway()

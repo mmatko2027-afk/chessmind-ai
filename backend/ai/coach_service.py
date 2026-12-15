@@ -126,6 +126,7 @@ class ChessOrchestrator:
             "bestmove_san": best_san,
             "eval_cp": eval_cp,
             "mate": eval_snap.get("mate"),
+            "evaluation_source": eval_snap.get("source", "unknown"),
             "move_history": move_history,
             "multipv_lines": multipv_lines,
             "last_move_eval": last_move_eval,
@@ -217,6 +218,7 @@ class ChessService:
             "output_tokens": 0,
             "cost": 0.0,
             "stockfish_hint": best_san or best_uci,
+            "evaluation_source": eval_snap.get("source", "unknown"),
         }
         return {
             "hint_move": hint_move,

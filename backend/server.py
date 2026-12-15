@@ -381,12 +381,10 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                     return
                 body = self._read_json()
                 session_id = str(body.get("session_id") or "").strip()
-                usage = body.get("usageMetadata") or {}
-                amount = compute_token_cost(GEMINI_VOICE_MODEL,
-                    int(usage.get("promptTokenCount") or 0),
-                    int(usage.get("responseTokenCount") or 0))
                 budget = db.get_ai_reservation_budget(session_id, user["user_id"])
-                self._send_json(200, {"allowed": budget is not None and amount <= budget}, request_id=req_id)
+                # A provider may have incurred more than the estimate. Stop only
+                # when the reservation is gone; settlement records full usage.
+                self._send_json(200, {"allowed": budget is not None}, request_id=req_id)
                 return
 
             if path == "/internal/ws/live/release" and method == "POST":
@@ -419,10 +417,9 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 input_tokens = int(usage.get("promptTokenCount") or 0)
                 output_tokens = int(usage.get("responseTokenCount") or 0)
 
-                reserved_budget = db.get_ai_reservation_budget(session_id, user["user_id"])
                 actual_cost = compute_token_cost(GEMINI_VOICE_MODEL, input_tokens, output_tokens)
-                if reserved_budget is None or actual_cost > reserved_budget:
-                    self._send_error(429, "budget_exceeded", "Live Voice budget reservation is missing or exhausted.", req_id)
+                if db.get_ai_reservation_budget(session_id, user["user_id"]) is None:
+                    self._send_error(409, "reservation_missing", "Live Voice budget reservation is missing.", req_id)
                     return
 
                 duration_ms = max(0, int(body.get("duration_ms") or 0))

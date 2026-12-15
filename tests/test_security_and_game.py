@@ -345,6 +345,22 @@ class SecurityAndGameTests(unittest.TestCase):
         self.assertEqual(self.database.get_user_quota_status(user["user_id"])["daily_requests_used"], 1)
         self.assertIsNone(self.database.get_ai_reservation_budget("duplicate-1", user["user_id"]))
 
+    def test_actual_cost_above_reservation_is_recorded_and_blocks_later_requests(self) -> None:
+        user = self._make_user()
+        self.database.update_quotas({
+            "daily_request_limit": 10, "monthly_request_limit": 10,
+            "per_user_daily_request_limit": 10, "daily_budget_usd": 0.01,
+            "monthly_budget_usd": 0.01, "per_user_daily_budget_usd": 0.01,
+        })
+        self.assertEqual(self.database.reserve_ai_quota(user["user_id"], "overage-1"), (True, None))
+        self.database.record_ai_usage({
+            "id": "overage-1", "user_id": user["user_id"], "provider": "gemini",
+            "model": "test", "input_tokens": 10, "output_tokens": 10,
+            "total_tokens": 20, "cost": 0.02, "success": True,
+        })
+        self.assertEqual(self.database.get_user_quota_status(user["user_id"])["daily_cost_used"], 0.02)
+        self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "overage-2")[0])
+
     def test_routing_persistence_and_answer_move_validation(self) -> None:
         saved = self.database.update_routing_config(
             {
