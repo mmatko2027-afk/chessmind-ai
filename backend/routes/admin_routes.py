@@ -7,7 +7,14 @@ import urllib.parse
 from typing import Any
 
 from ..ai_gateway import provider_manager
-from ..config import PRIMARY_ADMIN_EMAIL, PRIMARY_TEXT_MODEL
+from ..config import (
+    GEMINI_STT_MODEL,
+    GEMINI_TTS_MODEL,
+    GEMINI_VOICE_MODEL,
+    PRIMARY_ADMIN_EMAIL,
+    PRIMARY_TEXT_MODEL,
+    validate_model_configuration,
+)
 from ..database import db
 from ..telemetry import (
     clear_telemetry_logs,
@@ -109,12 +116,17 @@ def handle_admin_routes(handler, method: str, path: str, qs: dict[str, list[str]
             )
             return True
         if path == "/api/admin/ai-config" and method == "GET":
+            config = db.get_routing_config()
+            configured_models = [config["primary_model"], config["fallback_model"], GEMINI_STT_MODEL, GEMINI_TTS_MODEL, GEMINI_VOICE_MODEL]
+            configured_models.extend(item.get("model", "") for item in config.get("secondary_fallbacks", []))
             handler._send_json(
                 200,
                 {
-                    "config": db.get_routing_config(),
+                    "config": config,
                     "providers": provider_manager.list_capabilities(),
                     "circuits": provider_manager.circuits.list_statuses(),
+                    "model_configuration_warnings": validate_model_configuration(configured_models),
+                    "model_availability_checked": False,
                 },
                 request_id=req_id,
             )

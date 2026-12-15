@@ -8,9 +8,25 @@ from backend.ai.gateway import validate_coach_suggestion
 from backend.ai.prompts import build_coach_user_prompt, parse_structured_coach_json
 from backend.ai.speech import speak_text, transcribe_audio
 from backend.chess_core import ChessBoard, START_FEN
+from backend.config import compute_token_cost, validate_model_configuration
 
 
 class CoachContextTests(unittest.TestCase):
+    def test_audio_usage_is_costed_using_task_modality_rates(self) -> None:
+        self.assertEqual(compute_token_cost("gemini-3.5-transcribe", 1_000_000, 100_000, "stt"), 3.2)
+        self.assertEqual(compute_token_cost("gemini-3.8-flash-lite-tts", 100_000, 1_000_000, "tts"), 6.05)
+        self.assertEqual(compute_token_cost("gemini-4-live", 1_000_000, 1_000_000, "voice"), 15.0)
+
+    def test_text_pricing_tracks_published_january_schedule(self) -> None:
+        with patch("backend.config.datetime") as mocked_datetime:
+            mocked_datetime.now.return_value.date.return_value.isoformat.return_value = "2027-01-01"
+            self.assertEqual(compute_token_cost("gemini-3.8-flash", 1_000_000, 1_000_000), 9.0)
+
+    def test_unknown_pricing_is_not_silently_assumed(self) -> None:
+        with self.assertRaisesRegex(ValueError, "No configured pricing"):
+            compute_token_cost("provider-model-not-configured", 100, 100)
+        self.assertTrue(validate_model_configuration(["provider-model-not-configured"]))
+
     def test_prepare_context_uses_legal_move_uci_values(self) -> None:
         with patch(
             "backend.ai.coach_service.evaluate_position",
@@ -31,6 +47,38 @@ class CoachContextTests(unittest.TestCase):
 
         self.assertIn("e2e4", context["legal_moves_uci"])
         self.assertIn("e4", context["legal_moves_san"])
+        self.assertEqual(context["evaluation_source"], "stockfish")
+
+    def test_speech_usage_without_provider_metadata_is_marked_estimated(self) -> None:
+        user = {"user_id": "u", "email": "u@example.test", "username": "u"}
+
+        def execute_task(**kwargs):
+            return {**kwargs["call_fn"](), "latency_ms": 1}
+
+        stt_data = {"candidates": [{"content": {"parts": [{"text": "A spoken chess question"}]}}]}
+        tts_data = {"candidates": [{"content": {"parts": [{"inlineData": {"data": "AAAA", "mimeType": "audio/wav"}}]}}]}
+        with patch("backend.ai.speech.get_gemini_api_key", return_value="key"), \
+             patch("backend.ai.speech._post_gemini", side_effect=[stt_data, tts_data]), \
+             patch.object(ai_gateway, "run_speech_task", side_effect=execute_task):
+            stt = transcribe_audio(audio_base64="AAAA", mime_type="audio/wav", user=user, request_id="stt-no-usage")
+            tts = speak_text(text="Say a short move.", user=user, request_id="tts-no-usage")
+
+        self.assertEqual(stt["usage_basis"], "estimated")
+        self.assertEqual(tts["usage_basis"], "estimated")
+
+    def test_fallback_evaluation_source_is_explicit_in_coach_prompt(self) -> None:
+        with patch(
+            "backend.ai.coach_service.evaluate_position",
+            return_value={"bestmove": "e2e4", "evaluation": 0.3, "mate": None,
+                          "depth": 1, "lines": [], "source": "python-heuristic"},
+        ):
+            context, _ = orchestrator.prepare_context(
+                fen=START_FEN, level="beginner", question="why", mode="explain",
+            )
+        prompt = build_coach_user_prompt(context)
+        self.assertEqual(context["evaluation_source"], "heuristic")
+        self.assertIn("local heuristic", prompt)
+        self.assertNotIn("Stockfish", prompt)
 
     def test_hint_uses_stockfish_without_calling_ai_provider(self) -> None:
         game = {"fen": START_FEN, "level": "intermediate", "moves": []}
@@ -157,6 +205,7 @@ class CoachSuggestionValidationTests(unittest.TestCase):
             "legal_moves_san": ["Qxf7#", "Nf3"],
             "legal_moves_uci": ["h5f7", "g1f3"],
             "bestmove_san": "Qxf7#",
+            "evaluation_source": "stockfish",
         }
 
     def test_validates_separate_move_without_parsing_coordinates_in_explanation(self) -> None:
@@ -206,6 +255,7 @@ class CoachSuggestionValidationTests(unittest.TestCase):
             "legal_moves_san": ["Ra8#"],
             "legal_moves_uci": ["a1a8"],
             "bestmove_san": "Ra8#",
+            "evaluation_source": "stockfish",
         }
         result = validate_coach_suggestion(
             {"suggestion": "The rook reaches a8.", "suggested_move": "Ra8"},
@@ -226,6 +276,27 @@ class CoachSuggestionValidationTests(unittest.TestCase):
         )
         self.assertFalse(result["answer_moves_valid"])
         self.assertIn("e5", result["unverified_moves"])
+
+    def test_best_move_and_mate_claims_are_compared_with_existing_stockfish_analysis(self) -> None:
+        context = {
+            **self.context,
+            "evaluation_source": "stockfish",
+            "mate": 1,
+            "multipv_lines": [{"move_san": "Qxf7#", "pv_san": ["Qxf7#"]}],
+        }
+        response = validate_coach_suggestion({
+            "answer": "The best move is Nf3; this is mate in 3.",
+            "suggestion": "Develop the knight.",
+            "suggested_move": "Nf3",
+        }, context)
+        self.assertEqual([claim["supported"] for claim in response["analysis_claims"]], [False, False])
+
+    def test_best_move_claim_retains_cloud_provenance(self) -> None:
+        response = validate_coach_suggestion({
+            "answer": "The best move is Qxf7#.", "suggestion": "Take the queen.", "suggested_move": "Qxf7#",
+        }, {**self.context, "evaluation_source": "cloud", "multipv_lines": [{"move_san": "Qxf7#"}]})
+        self.assertTrue(response["analysis_claims"][0]["supported"])
+        self.assertEqual(response["analysis_claims"][0]["source"], "cloud")
 
 
 class CoachResponseParsingTests(unittest.TestCase):

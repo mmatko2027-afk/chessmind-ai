@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..config import DB_PATH, DEFAULT_QUOTAS, DEFAULT_ROUTING_CONFIG, FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL, SECONDARY_TEXT_MODEL
+from ..config import AI_RESERVATION_TTL_SECONDS, DB_PATH, DEFAULT_QUOTAS, DEFAULT_ROUTING_CONFIG, FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL, SECONDARY_TEXT_MODEL
 from ..telemetry import emit_telemetry, get_runtime_metrics, utc_month_key, utc_now_iso, utc_today_key
 
 
@@ -137,14 +137,15 @@ class AiUsageRepoMixin:
             month = utc_month_key()
             with self._lock:
                 self._conn.execute("BEGIN IMMEDIATE")
-                self._conn.execute(
-                    """
+                try:
+                    self._conn.execute(
+                        """
                     INSERT OR IGNORE INTO ai_usage_events (
                         id, timestamp, usage_date, month_key, user_id, user_email, username,
                         provider, model, task_type, input_tokens, output_tokens, total_tokens,
-                        cost, latency_ms, success, error_kind, retry_count, switched_from_model,
+                        cost, usage_basis, latency_ms, success, error_kind, retry_count, switched_from_model,
                         fallback_used, request_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ev.get("id") or str(uuid.uuid4()),
@@ -161,6 +162,7 @@ class AiUsageRepoMixin:
                         int(ev.get("output_tokens", 0)),
                         int(ev.get("total_tokens", 0)),
                         float(ev.get("cost", 0.0)),
+                        ev.get("usage_basis", "unknown"),
                         int(ev.get("latency_ms", 0)),
                         1 if ev.get("success", True) else 0,
                         ev.get("error_kind"),
@@ -169,13 +171,16 @@ class AiUsageRepoMixin:
                         1 if ev.get("fallback_used", False) else 0,
                         ev.get("request_id", "-"),
                     ),
-                )
-                if ev.get("id"):
-                    self._conn.execute(
-                        "DELETE FROM ai_quota_reservations WHERE reservation_id = ?",
-                        (ev["id"],),
                     )
-                self._conn.commit()
+                    if ev.get("id"):
+                        self._conn.execute(
+                            "DELETE FROM ai_quota_reservations WHERE reservation_id = ?",
+                            (ev["id"],),
+                        )
+                    self._conn.commit()
+                except Exception:
+                    self._conn.rollback()
+                    raise
 
     def reserve_ai_quota(self, user_id: str, reservation_id: str) -> tuple[bool, str | None]:
             """Atomically reserve one request and its remaining budget until settled."""
@@ -183,7 +188,7 @@ class AiUsageRepoMixin:
             with self._lock:
                 try:
                     self._conn.execute("BEGIN IMMEDIATE")
-                    expired_before = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+                    expired_before = (datetime.now(timezone.utc) - timedelta(seconds=AI_RESERVATION_TTL_SECONDS)).isoformat().replace("+00:00", "Z")
                     self._conn.execute(
                         "DELETE FROM ai_quota_reservations WHERE created_at < ?",
                         (expired_before,),
@@ -203,11 +208,11 @@ class AiUsageRepoMixin:
                     quotas = self.get_quotas()
                     usage = self._conn.execute(
                         "SELECT "
-                        "SUM(CASE WHEN usage_date=? THEN 1 ELSE 0 END) d_count, "
+                        "SUM(CASE WHEN usage_date=? AND success=1 THEN 1 ELSE 0 END) d_count, "
                         "SUM(CASE WHEN usage_date=? THEN cost ELSE 0 END) d_cost, "
-                        "SUM(CASE WHEN month_key=? THEN 1 ELSE 0 END) m_count, "
+                        "SUM(CASE WHEN month_key=? AND success=1 THEN 1 ELSE 0 END) m_count, "
                         "SUM(CASE WHEN month_key=? THEN cost ELSE 0 END) m_cost "
-                        "FROM ai_usage_events WHERE success=1 AND provider!='mock'",
+                        "FROM ai_usage_events WHERE provider!='mock'",
                         (today, today, month, month),
                     ).fetchone()
                     reserved = self._conn.execute(
@@ -222,8 +227,8 @@ class AiUsageRepoMixin:
                         (today, today, month, month, user_id, today, user_id, today),
                     ).fetchone()
                     user_usage = self._conn.execute(
-                        "SELECT COUNT(*) cnt, COALESCE(SUM(cost),0) cost FROM ai_usage_events "
-                        "WHERE usage_date=? AND user_id=? AND success=1 AND provider!='mock'",
+                        "SELECT SUM(CASE WHEN success=1 THEN 1 ELSE 0 END) cnt, COALESCE(SUM(cost),0) cost FROM ai_usage_events "
+                        "WHERE usage_date=? AND user_id=? AND provider!='mock'",
                         (today, user_id),
                     ).fetchone()
                     d_count = int(usage["d_count"] or 0) + int(reserved["d_cnt"] or 0)
@@ -265,6 +270,26 @@ class AiUsageRepoMixin:
                     self._conn.execute("DELETE FROM ai_quota_reservations WHERE reservation_id=?", (reservation_id,))
                 self._conn.commit()
 
+    def cleanup_expired_ai_reservations(self, ttl_seconds: int = 300) -> int:
+            cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max(1, ttl_seconds))).isoformat().replace("+00:00", "Z")
+            with self._lock:
+                self._conn.execute("BEGIN IMMEDIATE")
+                cur = self._conn.execute(
+                    "DELETE FROM ai_quota_reservations WHERE created_at < ?", (cutoff,)
+                )
+                deleted = cur.rowcount
+                self._conn.commit()
+                return deleted
+
+    def cleanup_expired_audit_logs(self, retention_days: int = 365) -> int:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=max(30, retention_days))).isoformat().replace("+00:00", "Z")
+            with self._lock:
+                self._conn.execute("BEGIN IMMEDIATE")
+                cur = self._conn.execute("DELETE FROM audit_logs WHERE timestamp < ?", (cutoff,))
+                deleted = cur.rowcount
+                self._conn.commit()
+                return deleted
+
     def get_ai_reservation_budget(self, reservation_id: str, user_id: str) -> float | None:
             with self._lock:
                 row = self._conn.execute(
@@ -287,11 +312,11 @@ class AiUsageRepoMixin:
         today = utc_today_key()
         with self._lock:
             row = self._conn.execute(
-                "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost "
-                "FROM ai_usage_events WHERE usage_date = ? AND user_id = ? AND success = 1 AND provider != 'mock'",
+                "SELECT SUM(CASE WHEN success=1 THEN 1 ELSE 0 END) AS cnt, COALESCE(SUM(cost), 0.0) AS cost "
+                "FROM ai_usage_events WHERE usage_date = ? AND user_id = ? AND provider != 'mock'",
                 (today, user_id),
             ).fetchone()
-        cnt = int(row["cnt"]) if row else 0
+        cnt = int(row["cnt"] or 0) if row else 0
         cost = round(float(row["cost"]), 6) if row else 0.0
         req_lim = int(quotas.get("per_user_daily_request_limit", 40))
         bud_lim = float(quotas.get("per_user_daily_budget_usd", 0.50))
@@ -307,16 +332,16 @@ class AiUsageRepoMixin:
             month = utc_month_key()
             with self._lock:
                 d_row = self._conn.execute(
-                    "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE usage_date = ? AND success = 1 AND provider != 'mock'",
+                    "SELECT SUM(CASE WHEN success=1 THEN 1 ELSE 0 END) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE usage_date = ? AND provider != 'mock'",
                     (today,),
                 ).fetchone()
                 m_row = self._conn.execute(
-                    "SELECT COUNT(*) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE month_key = ? AND success = 1 AND provider != 'mock'",
+                    "SELECT SUM(CASE WHEN success=1 THEN 1 ELSE 0 END) AS cnt, COALESCE(SUM(cost), 0.0) AS cost FROM ai_usage_events WHERE month_key = ? AND provider != 'mock'",
                     (month,),
                 ).fetchone()
-            d_cnt = int(d_row["cnt"]) if d_row else 0
+            d_cnt = int(d_row["cnt"] or 0) if d_row else 0
             d_cost = round(float(d_row["cost"]), 6) if d_row else 0.0
-            m_cnt = int(m_row["cnt"]) if m_row else 0
+            m_cnt = int(m_row["cnt"] or 0) if m_row else 0
             m_cost = round(float(m_row["cost"]), 6) if m_row else 0.0
             return {
                 "daily_requests_used": d_cnt,

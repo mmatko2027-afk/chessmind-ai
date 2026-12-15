@@ -45,6 +45,50 @@ def normalize_move_token(move: str) -> str:
     return move.strip().replace("0-0-0", "O-O-O").replace("0-0", "O-O").rstrip("+#")
 
 
+def run_local_chess_checks(
+    case: dict[str, Any],
+    *,
+    response: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
+    engine_snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run deterministic legality checks independently of provider/judge availability."""
+    from backend.chess_core import ChessBoard
+
+    board = ChessBoard(case["fen"])
+    legal_moves = board.legal_moves()
+    legal_san = [board.move_to_san(move, legal_moves) for move in legal_moves]
+    legal_tokens = {normalize_move_token(move) for move in legal_san}
+    legal_uci = {str(move.uci).lower() for move in legal_moves}
+    expected = [str(move) for move in case.get("expected_moves") or []]
+    expected_results = {
+        move: (
+            normalize_move_token(move) in legal_tokens
+            or str(move).strip().lower() in legal_uci
+        )
+        for move in expected
+    }
+    checks: dict[str, Any] = {
+        "expected_moves_legal": expected_results,
+        "dataset_expected_moves_valid": all(expected_results.values()) if expected_results else None,
+    }
+    if response is not None:
+        proposed = str(response.get("suggested_move") or "")
+        checks["proposed_move_legal"] = normalize_move_token(proposed) in legal_tokens if proposed else False
+    if context is not None and response is not None:
+        multipv = {
+            normalize_move_token(str(line.get("move_san") or ""))
+            for line in context.get("multipv_lines") or []
+        }
+        proposed = normalize_move_token(str(response.get("suggested_move") or ""))
+        checks["analysis_source"] = context.get("evaluation_source", "unknown")
+        checks["proposed_move_in_analysis_candidates"] = proposed in multipv if multipv else None
+    if engine_snapshot is not None:
+        checks["engine_source"] = engine_snapshot.get("source", "unknown")
+        checks["stockfish_available"] = engine_snapshot.get("source") == "stockfish-19-local"
+    return checks
+
+
 def is_provider_unavailability(error: Exception) -> bool:
     return getattr(error, "kind", None) in {
         "rate_limit", "provider_unavailable", "timeout", "circuit_open"
@@ -225,6 +269,9 @@ def report(run: dict[str, Any]) -> None:
     passed = sum(1 for result in results if result["passed"])
     unavailable = sum(1 for result in results if not result["passed"] and result.get("status") == "unavailable")
     failed = len(results) - passed - unavailable
+    computed_status = "UNAVAILABLE" if unavailable else ("PASSED" if results and passed == len(results) else "FAILED")
+    if run.get("status") is not None and str(run["status"]).upper() != computed_status:
+        raise ValueError("Evaluation JSON status does not match its case results.")
     providers = sorted({str(item["provider"]) for item in results if item.get("provider")})
     all_errors = [error for result in results for error in result.get("errors", [])]
     error_groups = {
@@ -281,7 +328,7 @@ def report(run: dict[str, Any]) -> None:
         pv_count / len(judged_results) * 100 if judged_results else 0
     )
     
-    run_status = "UNAVAILABLE" if unavailable else ("PASSED" if results and passed == len(results) else "FAILED")
+    run_status = computed_status
     lines = [
         "# AI coach evaluation",
         "",
@@ -366,6 +413,18 @@ def report(run: dict[str, Any]) -> None:
         )
     else:
         lines.append("- No provider rate-limit errors were recorded in this run.")
+
+    local_rows = [item.get("local_chess_checks") for item in results if isinstance(item.get("local_chess_checks"), dict)]
+    if run.get("local_checks_executed"):
+        lines.extend([
+            "",
+            "## Independent local chess checks",
+            "",
+            f"- Checks executed: {', '.join(run['local_checks_executed'])}.",
+            f"- Cases with deterministic expected-move legality checked: {sum(item.get('dataset_expected_moves_valid') is not None for item in local_rows)}/{len(results)}.",
+            f"- Dataset cases with illegal expected moves: {sum(item.get('dataset_expected_moves_valid') is False for item in local_rows)}.",
+            "- These dataset/position checks do not count as AI response passes and do not establish explanation quality.",
+        ])
 
     if MANUAL_ANNOTATIONS_PATH.exists():
         annotations = json.loads(MANUAL_ANNOTATIONS_PATH.read_text(encoding="utf-8"))
@@ -476,15 +535,27 @@ def _run_eval() -> int:
         blocked = f"Daily token quota for {PRIMARY_TEXT_MODEL} is exhausted; no requests were sent."
 
     if blocked:
-        results = [
-            {
+        from backend.stockfish_engine import evaluate_position
+
+        results = []
+        for case in dataset:
+            local_checks: dict[str, Any]
+            try:
+                local_engine = evaluate_position(case["fen"], depth=8, multi_pv=3, request_id=f"eval-local-{case.get('id', 'unknown')}")
+                local_checks = run_local_chess_checks(case, engine_snapshot=local_engine)
+            except Exception as exc:
+                local_checks = {
+                    "dataset_expected_moves_valid": run_local_chess_checks(case)["dataset_expected_moves_valid"],
+                    "local_engine_error": type(exc).__name__,
+                    "stockfish_available": False,
+                }
+            results.append({
                 "id": case.get("id", "unknown"),
                 "mode": case.get("mode", ""),
                 "passed": False,
                 "errors": [blocked],
-            }
-            for case in dataset
-        ]
+                "local_chess_checks": local_checks,
+            })
         for result in results:
             result["status"] = "unavailable"
         summary = {
@@ -496,6 +567,7 @@ def _run_eval() -> int:
             "failed": 0,
             "unavailable": len(results),
             "status": "unavailable",
+            "local_checks_executed": ["dataset expected-move legality", "local engine provenance where available"],
             "total": len(results),
             "results": results,
         }
@@ -513,6 +585,7 @@ def _run_eval() -> int:
             "passed": False,
             "errors": [],
         }
+        ctx: dict[str, Any] | None = None
         try:
             moves_ctx = [{"san": case["last_move"]}] if case.get("last_move") else []
             ctx, _ = orchestrator.prepare_context(
@@ -556,6 +629,7 @@ def _run_eval() -> int:
                     "multipv_top": [ln["move_san"] for ln in ctx.get("multipv_lines", [])],
                     "fallback_used": response.get("fallback_used"),
                     "fallback_reason": response.get("fallback_reason"),
+                    "local_chess_checks": run_local_chess_checks(case, response=response, context=ctx),
                 }
             )
             if response.get("provider") == "gemini" and not case.get("is_injection"):
@@ -638,6 +712,8 @@ def _run_eval() -> int:
                 result["status"] = "unavailable"
         except (KeyError, TypeError, ValueError) as exc:
             result["errors"].append(f"Invalid evaluation case or response: {exc}")
+        if "local_chess_checks" not in result:
+            result["local_chess_checks"] = run_local_chess_checks(case, context=ctx)
         results.append(result)
 
     summary = {
@@ -650,7 +726,16 @@ def _run_eval() -> int:
             if not result["passed"] and result.get("status") != "unavailable"
         ),
         "unavailable": sum(1 for result in results if result.get("status") == "unavailable"),
-        "status": "unavailable" if any(result.get("status") == "unavailable" for result in results) else "completed",
+        "status": (
+            "unavailable" if any(result.get("status") == "unavailable" for result in results)
+            else "passed" if results and all(result.get("passed") for result in results)
+            else "failed"
+        ),
+        "local_checks_executed": [
+            "dataset expected-move legality",
+            "generated recommendation legality",
+            "recommendation membership in prepared MultiPV when available",
+        ],
         "total": len(results),
         "results": results,
     }

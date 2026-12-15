@@ -9,6 +9,17 @@ from .gateway import ai_gateway
 from .speech import speak_text as speech_speak_text
 from .speech import transcribe_audio as speech_transcribe_audio
 
+
+def _evaluation_source_category(source: Any) -> str:
+    value = str(source or "").lower()
+    if "stockfish" in value or value == "stockfish":
+        return "stockfish"
+    if "cloud" in value or "lichess" in value:
+        return "cloud"
+    if "heuristic" in value:
+        return "heuristic"
+    return "unknown"
+
 def _pv_uci_to_san(
     board: ChessBoard,
     pv_uci: list[str],
@@ -43,6 +54,7 @@ class ChessOrchestrator:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         board = ChessBoard(fen)
         eval_snap = evaluate_position(fen, depth=depth, multi_pv=3, request_id=request_id)
+        evaluation_source = _evaluation_source_category(eval_snap.get("source"))
         best_uci = eval_snap.get("bestmove")
         best_san = board.uci_to_san(best_uci) if best_uci else None
         eval_cp = int(round(eval_snap["evaluation"] * 100)) if eval_snap.get("evaluation") is not None else None
@@ -126,7 +138,7 @@ class ChessOrchestrator:
             "bestmove_san": best_san,
             "eval_cp": eval_cp,
             "mate": eval_snap.get("mate"),
-            "evaluation_source": eval_snap.get("source", "unknown"),
+            "evaluation_source": evaluation_source,
             "move_history": move_history,
             "multipv_lines": multipv_lines,
             "last_move_eval": last_move_eval,
@@ -218,7 +230,7 @@ class ChessService:
             "output_tokens": 0,
             "cost": 0.0,
             "stockfish_hint": best_san or best_uci,
-            "evaluation_source": eval_snap.get("source", "unknown"),
+            "evaluation_source": _evaluation_source_category(eval_snap.get("source")),
         }
         return {
             "hint_move": hint_move,

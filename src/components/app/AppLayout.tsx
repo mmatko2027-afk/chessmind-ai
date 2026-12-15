@@ -1,9 +1,9 @@
-import type { Dispatch, FormEvent, SetStateAction } from 'react';
+import { lazy, Suspense, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { LogOut, ShieldCheck, Trophy } from 'lucide-react';
-import { ChessBoard3D } from '../chess3d/ChessBoard3D';
-import { CoachPanel } from '../panels/CoachPanel';
-import { HistoryPanel } from '../panels/HistoryPanel';
-import { AdminPanel } from '../panels/AdminPanel';
+const ChessBoard3D = lazy(() => import('../chess3d/ChessBoard3D').then((module) => ({ default: module.ChessBoard3D })));
+const CoachPanel = lazy(() => import('../panels/CoachPanel').then((module) => ({ default: module.CoachPanel })));
+const HistoryPanel = lazy(() => import('../panels/HistoryPanel').then((module) => ({ default: module.HistoryPanel })));
+const AdminPanel = lazy(() => import('../panels/AdminPanel').then((module) => ({ default: module.AdminPanel })));
 import { AuthModal } from '../auth/AuthModal';
 import { MatchSetupSidebar } from '../game/MatchSetupSidebar';
 import type { useAdminDashboard } from '../../hooks/useAdminDashboard';
@@ -316,6 +316,8 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
       {/* Main Split Workspace */}
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row relative overflow-hidden">
         <section className="flex-1 min-w-0 min-h-0 relative overflow-hidden">
+          {user ? (
+          <Suspense fallback={<div className="h-full w-full bg-[#090D14]" aria-label="Loading chess scene" />}>
           <ChessBoard3D
             gameId={game?.game_id}
             fen={previewFen || game?.fen || INITIAL_FEN}
@@ -335,6 +337,8 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
             capturedBlack={game?.captured.black || []}
             status={game?.status || 'active'}
           />
+          </Suspense>
+          ) : <div className="h-full w-full bg-[#090D14]" />}
 
           {bannerNotice && (
             <div
@@ -392,6 +396,7 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
 
             <div className="flex-1 min-h-0">
               {activeTab === 'coach' && (
+                <Suspense fallback={<div className="p-4 text-xs text-slate-400">Loading coach…</div>}>
                 <CoachPanel
                   game={game}
                   selectedPiece={selectedPiece}
@@ -406,18 +411,22 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
                   hintActive={Boolean(hintMove)}
                   userRole={state.user?.role === 'admin' ? 'admin' : 'player'}
                 />
+                </Suspense>
               )}
 
               {activeTab === 'history' && (
+                <Suspense fallback={<div className="p-4 text-xs text-slate-400">Loading history…</div>}>
                 <HistoryPanel
                   history={history}
                   loading={historyLoading}
                   onRefresh={fetchHistory}
                   onPreviewFen={setPreviewFen}
                 />
+                </Suspense>
               )}
 
               {activeTab === 'admin' && user?.role === 'admin' && (
+                <Suspense fallback={<div className="p-4 text-xs text-slate-400">Loading administration…</div>}>
                 <AdminPanel
                   currentUser={user}
                   logs={logs}
@@ -443,6 +452,7 @@ export function AppLayout({ state, actions, dashboard }: AppLayoutProps) {
                   onUpdateAiRouting={handleUpdateAiRouting}
                   onResetCircuits={handleResetCircuits}
                 />
+                </Suspense>
               )}
             </div>
           </aside>

@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from .config import FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL
+from .config import FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL, TELEMETRY_RETENTION_DAYS
 
 STARTED_AT = time.time()
 
@@ -17,6 +18,35 @@ _shutdown_event = threading.Event()
 MAX_SSE_CLIENTS = 20
 _logs: list[dict[str, Any]] = []
 _sse_clients: set[queue.Queue[dict[str, Any]]] = set()
+_EMAIL_RE = re.compile(r"(?i)\b([A-Z0-9._%+-])[A-Z0-9._%+-]*@([A-Z0-9.-]+\.[A-Z]{2,})\b")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~-]+")
+_KEY_RE = re.compile(r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{16,})\b")
+_SECRET_FIELD_RE = re.compile(r"(?i)\b(password|access[_-]?token|refresh[_-]?token|api[_-]?key|secret)\s*[:=]\s*[^\s,;]+")
+
+
+def _mask_sensitive_text(value: str) -> str:
+    value = _EMAIL_RE.sub(r"\1***@\2", value)
+    value = _BEARER_RE.sub("Bearer [REDACTED]", value)
+    value = _SECRET_FIELD_RE.sub(r"\1=[REDACTED]", value)
+    return _KEY_RE.sub("[REDACTED_KEY]", value)
+
+
+def prune_telemetry_logs(retention_days: int = TELEMETRY_RETENTION_DAYS) -> int:
+    cutoff = datetime.now(timezone.utc).timestamp() - max(1, retention_days) * 86400
+    with _lock:
+        before = len(_logs)
+        _logs[:] = [
+            entry for entry in _logs
+            if _parse_timestamp(entry.get("timestamp")) >= cutoff
+        ]
+        return before - len(_logs)
+
+
+def _parse_timestamp(value: Any) -> float:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
 
 _runtime_metrics: dict[str, Any] = {
     "total_http_requests": 0,
@@ -53,6 +83,7 @@ def emit_telemetry(
     duration_ms: int | None = None,
 ) -> dict[str, Any]:
     now_iso = utc_now_iso()
+    message = _mask_sensitive_text(str(message))
     entry: dict[str, Any] = {
         "id": str(uuid.uuid4()),
         "timestamp": now_iso,
@@ -117,6 +148,7 @@ def get_runtime_metrics() -> dict[str, Any]:
 
 
 def get_telemetry_logs() -> list[dict[str, Any]]:
+    prune_telemetry_logs()
     with _lock:
         return list(_logs)
 

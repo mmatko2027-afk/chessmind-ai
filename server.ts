@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import express, { type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { hasExplicitLiveRecommendation, validateLiveRecommendation } from './src/utils/liveChessValidation.js';
+import { hasExplicitLiveRecommendation, isLiveOutputVerifiable } from './src/utils/liveChessValidation.js';
+import { consumeRateLimit, type RateLimitEntry } from './src/utils/apiRateLimit.js';
+import { SECURITY_HEADERS } from './src/utils/securityHeaders.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +28,17 @@ const MAX_RESTART_ATTEMPTS = 5;
 const MAX_LIVE_AUDIO_BASE64_LENGTH = 262_144;
 const INTERNAL_BRIDGE_SECRET =
   process.env.INTERNAL_BRIDGE_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+function configuredPositiveInteger(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+const API_RATE_LIMITS = {
+  auth: { limit: configuredPositiveInteger('API_AUTH_RATE_LIMIT', 12), windowMs: configuredPositiveInteger('API_AUTH_RATE_WINDOW_MS', 300_000) },
+  ai: { limit: configuredPositiveInteger('API_AI_RATE_LIMIT', 30), windowMs: configuredPositiveInteger('API_AI_RATE_WINDOW_MS', 60_000) },
+  expensive: { limit: configuredPositiveInteger('API_EXPENSIVE_RATE_LIMIT', 20), windowMs: configuredPositiveInteger('API_EXPENSIVE_RATE_WINDOW_MS', 60_000) },
+} as const;
 
 let pythonProc: ChildProcess | null = null;
 let restartAttempts = 0;
@@ -286,6 +299,39 @@ async function startServer() {
   // the source IP used by login rate limiting.
   app.set('trust proxy', false);
 
+  const rateLimits = new Map<string, RateLimitEntry>();
+  app.use((req, res, next) => {
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+
+    const route = req.path;
+    const identity = req.socket.remoteAddress || 'unknown';
+    let bucket: string | null = null;
+    let limit = 0;
+    let windowMs = 60_000;
+    if (/^\/api\/auth\/(login|admin\/login|register|refresh|google\/callback)$/.test(route)) {
+      bucket = 'auth'; ({ limit, windowMs } = API_RATE_LIMITS.auth);
+    } else if (/^\/api\/coach\/(explain|hint|transcribe|speak)$/.test(route)) {
+      bucket = 'ai'; ({ limit, windowMs } = API_RATE_LIMITS.ai);
+    } else if (/^\/api\/(admin|analysis|stats\/export)/.test(route)) {
+      bucket = 'expensive'; ({ limit, windowMs } = API_RATE_LIMITS.expensive);
+    }
+    if (bucket) {
+      const now = Date.now();
+      const decision = consumeRateLimit(rateLimits, `${bucket}:${identity}`, limit, windowMs, now);
+      res.setHeader('RateLimit-Limit', String(limit));
+      res.setHeader('RateLimit-Remaining', String(decision.remaining));
+      res.setHeader('RateLimit-Reset', String(Math.ceil(decision.resetAt / 1000)));
+      if (!decision.allowed) {
+        res.status(429).json({ error: { kind: 'rate_limited', message: 'Too many requests. Please retry later.' } });
+        return;
+      }
+      if (rateLimits.size > 10_000) {
+        for (const [key, entry] of rateLimits) if (entry.resetAt <= now) rateLimits.delete(key);
+      }
+    }
+    next();
+  });
+
   // Proxy REST, SSE telemetry, PDF exports, and Health directly to Python backend
   app.all('/health', proxyToPython);
   app.use('/api', proxyToPython);
@@ -453,6 +499,8 @@ async function startServer() {
     let liveReservationAcquired = false;
     let liveUsageReported = false;
     let liveUsageKnown = false;
+    let liveInputAudioBytes = 0;
+    let liveOutputAudioBytes = 0;
     let activeGameId: string | null = null;
     let assistantTranscript = '';
     let assistantAudio: string[] = [];
@@ -499,6 +547,16 @@ async function startServer() {
               session_id: liveReservationId,
             });
           }
+        } else if (liveInputAudioBytes > 0 || liveOutputAudioBytes > 0) {
+          await callPythonJson('POST', '/internal/ws/live/usage', headers, {
+            session_id: liveReservationId,
+            usageMetadata: {
+              promptTokenCount: Math.max(1, Math.ceil(liveInputAudioBytes / 2)),
+              responseTokenCount: Math.max(1, Math.ceil(liveOutputAudioBytes / 4)),
+            },
+            usage_basis: 'estimated',
+            duration_ms: sessionStartedAt ? Date.now() - sessionStartedAt : 0,
+          });
         } else {
           await callPythonJson('POST', '/internal/ws/live/release', headers, {
             session_id: liveReservationId,
@@ -615,7 +673,8 @@ async function startServer() {
           onmessage: (message: LiveServerMessage) => {
             if (clientWs.readyState !== clientWs.OPEN) return;
             if (message.usageMetadata) {
-              liveUsageKnown = true;
+              liveUsageKnown = Number.isFinite(message.usageMetadata.promptTokenCount) &&
+                Number.isFinite(message.usageMetadata.responseTokenCount);
               pendingTurnUsage = {
                 promptTokenCount: message.usageMetadata.promptTokenCount ?? 0,
                 responseTokenCount: message.usageMetadata.responseTokenCount ?? 0,
@@ -654,6 +713,7 @@ async function startServer() {
             for (const part of content?.modelTurn?.parts || []) {
               if (part.inlineData?.data) {
                 assistantAudio.push(part.inlineData.data);
+                liveOutputAudioBytes += Buffer.from(part.inlineData.data, 'base64').length;
               }
             }
             if (content?.turnComplete) {
@@ -664,20 +724,16 @@ async function startServer() {
               void (async () => {
                 if (!(await liveBudgetCheck)) return;
                 const explicitRecommendation = hasExplicitLiveRecommendation(transcript);
-                let verified = !explicitRecommendation || Boolean(activeGameId);
-                if (activeGameId && transcript) {
+                let fen: string | null = null;
+                if (activeGameId && explicitRecommendation) {
                   const latest = await callPythonJson<{ context?: { fen?: string } }>(
                     'GET',
                     `/internal/ws/live/context?game_id=${encodeURIComponent(activeGameId)}`,
                     headers,
                   );
-                  const fen = latest.data.context?.fen;
-                  verified = latest.status === 200 && Boolean(fen);
-                  if (verified) {
-                    const recommendation = validateLiveRecommendation(transcript, fen!);
-                    verified = !recommendation || recommendation.legal;
-                  }
+                  fen = latest.status === 200 ? latest.data.context?.fen || null : null;
                 }
+                const verified = isLiveOutputVerifiable(transcript, fen, audio.length > 0);
                 if (!verified) {
                   clientWs.send(JSON.stringify({ outputTranscript: 'I could not verify that move in the current position.' }));
                   return;
@@ -757,6 +813,7 @@ async function startServer() {
           liveSession.sendRealtimeInput({
             audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
           });
+          liveInputAudioBytes += Buffer.from(msg.audio, 'base64').length;
         } else if (msg.type === 'context') {
           let contextText = '';
           if (msg.game_id) {
@@ -767,8 +824,9 @@ async function startServer() {
                 level?: string;
                 last_mistake?: string | null;
                 bestmove_san?: string | null;
-                evaluation?: number | null;
+              evaluation?: number | null;
                 mate?: number | null;
+              evaluation_source?: string;
               };
               error?: { message?: string };
             }>(
@@ -798,6 +856,14 @@ async function startServer() {
                 : 'intermediate';
             const safeMistake = sanitizeLiveContextText(context.last_mistake, 300);
             const safeBestMove = sanitizeLiveContextText(context.bestmove_san, 20);
+            const rawEvaluationSource = sanitizeLiveContextText(context.evaluation_source, 40).toLowerCase();
+            const evaluationSource = rawEvaluationSource.includes('stockfish')
+              ? 'Stockfish'
+              : rawEvaluationSource.includes('cloud') || rawEvaluationSource.includes('lichess')
+                ? 'cloud chess engine'
+                : rawEvaluationSource.includes('heuristic')
+                  ? 'heuristic estimate'
+                  : 'unknown source';
             const safeEvaluation =
               typeof context.evaluation === 'number' && Number.isFinite(context.evaluation)
                 ? context.evaluation
@@ -809,10 +875,11 @@ async function startServer() {
             contextText =
               `Поточна позиція FEN: ${safeFen}. ` +
               `Рівень гравця: ${level}. ` +
-              `Найкращий хід Stockfish: ${safeBestMove || 'невідомий'}. ` +
+              `Top candidate (${evaluationSource}): ${safeBestMove || 'unknown'}. ` +
               `Оцінка позиції: ${safeEvaluation ?? 'невідома'}. ` +
               `Матова оцінка: ${safeMate ?? 'немає даних'}. ` +
-              (safeMistake ? `Зауваження Stockfish: ${safeMistake}. ` : '') +
+              (safeMistake ? `Position note (${evaluationSource}): ${safeMistake}. ` : '') +
+              `Evaluation source is ${evaluationSource}. Identify it accurately and do not attribute cloud or heuristic analysis to Stockfish. ` +
               'Використовуй лише легальні шахові ходи.';
           } else {
             const safeFen = sanitizeLiveFen(msg.fen);

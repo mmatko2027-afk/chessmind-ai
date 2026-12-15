@@ -81,6 +81,13 @@ export function CoachPanel({
   const [speechError, setSpeechError] = useState<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const sfEval = game?.engine_eval;
+  const evaluationSourceLabel = sfEval?.source?.includes('stockfish')
+    ? 'Stockfish'
+    : sfEval?.source?.includes('cloud') || sfEval?.source?.includes('lichess')
+      ? 'Cloud engine'
+      : sfEval?.source?.includes('heuristic')
+        ? 'Heuristic estimate'
+        : 'Unknown source';
 
   const {
     liveConnected,
@@ -242,7 +249,7 @@ export function CoachPanel({
       <div className="p-4 space-y-2.5 bg-[#0E131D]">
         <div className="flex items-center justify-between text-xs gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="font-medium text-white truncate">Аналіз позиції (Stockfish)</span>
+            <span className="font-medium text-white truncate">Аналіз позиції ({evaluationSourceLabel})</span>
             {game?.game_mode && (
               <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-slate-300 shrink-0">
                 {MODE_LABELS[game.game_mode] || game.game_mode}
@@ -569,6 +576,7 @@ export function CoachPanel({
             {coachResponse.fallback_reason && (
               <p className="text-[11px] text-amber-300/90">{coachResponse.fallback_reason}</p>
             )}
+            <p className="text-[10px] text-slate-500">Evaluation source: {coachResponse.evaluation_source ?? 'unknown'}</p>
             <p className="text-xs text-slate-100 leading-relaxed">{coachResponse.answer}</p>
             <button
               type="button"
@@ -582,6 +590,17 @@ export function CoachPanel({
               <span className="text-emerald-400 font-medium">Порада: </span>
               {coachResponse.suggestion}
             </div>
+            {coachResponse.suggested_move && (
+              <p className="text-[10px] text-slate-400">
+                Move legality: {coachResponse.suggestion_valid ? 'legal in this position' : 'fallback move selected'}
+              </p>
+            )}
+            {coachResponse.analysis_claims?.map((claim, index) => (
+              <p key={`${claim.type}-${index}`} className={`text-[10px] ${claim.supported ? 'text-emerald-300' : 'text-amber-300'}`}>
+                {claim.supported ? `Engine-supported (${claim.source})` : 'Not confirmed by engine'}: {claim.claim}
+              </p>
+            ))}
+            <p className="text-[10px] text-slate-500">Other strategic explanation text is not automatically engine-verified.</p>
           </div>
         )}
       </div>

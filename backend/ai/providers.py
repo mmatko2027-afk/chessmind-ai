@@ -56,7 +56,7 @@ class AIProviderManager:
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         body = {
-            "systemInstruction": {"parts": [{"text": build_coach_system_instruction(ctx["level"], ctx["mode"])}]},
+            "systemInstruction": {"parts": [{"text": build_coach_system_instruction(ctx["level"], ctx["mode"], ctx.get("evaluation_source", "unknown"))}]},
             "contents": [{"role": "user", "parts": [{"text": build_coach_user_prompt(ctx)}]}],
             "generationConfig": {
             "responseMimeType": "application/json",
@@ -110,7 +110,7 @@ class AIProviderManager:
             "temperature": 0.3,
             "max_tokens": 600,
             "messages": [
-                {"role": "system", "content": build_coach_system_instruction(ctx["level"], ctx["mode"])},
+                {"role": "system", "content": build_coach_system_instruction(ctx["level"], ctx["mode"], ctx.get("evaluation_source", "unknown"))},
                 {"role": "user", "content": build_coach_user_prompt(ctx)},
             ],
         }
@@ -157,7 +157,7 @@ class AIProviderManager:
             "model": model,
             "max_tokens": 500,
             "temperature": 0.3,
-            "system": build_coach_system_instruction(ctx["level"], ctx["mode"]),
+            "system": build_coach_system_instruction(ctx["level"], ctx["mode"], ctx.get("evaluation_source", "unknown")),
             "messages": [{"role": "user", "content": build_coach_user_prompt(ctx)}],
         }
         req = urllib.request.Request(
@@ -214,6 +214,13 @@ class AIProviderManager:
                 "Тримайте під контролем центральні поля та перевіряйте незахищені фігури перед тактичними розмінами."
             )
             suggestion = f"Пріоритетний кандидат: {best_san}."
+        if ctx.get("evaluation_source") != "stockfish":
+            source_label = {
+                "cloud": "cloud engine",
+                "heuristic": "heuristic estimate",
+            }.get(ctx.get("evaluation_source"), "unverified evaluation")
+            answer = answer.replace("Stockfish 19", source_label).replace("Stockfish", source_label)
+            suggestion = suggestion.replace("Stockfish", source_label)
         return {
             "answer": answer,
             "suggestion": suggestion,

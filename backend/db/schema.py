@@ -136,6 +136,7 @@ class DatabaseBase:
                         output_tokens INTEGER NOT NULL DEFAULT 0,
                         total_tokens INTEGER NOT NULL DEFAULT 0,
                         cost REAL NOT NULL DEFAULT 0.0,
+                        usage_basis TEXT NOT NULL DEFAULT 'unknown',
                         latency_ms INTEGER NOT NULL DEFAULT 0,
                         success INTEGER NOT NULL DEFAULT 1,
                         error_kind TEXT,
@@ -185,6 +186,10 @@ class DatabaseBase:
                 )
                 try:
                     cur.execute("ALTER TABLE games ADD COLUMN initial_fen TEXT")
+                except sqlite3.OperationalError:
+                    pass
+                try:
+                    cur.execute("ALTER TABLE ai_usage_events ADD COLUMN usage_basis TEXT NOT NULL DEFAULT 'unknown'")
                 except sqlite3.OperationalError:
                     pass
                 cur.execute("SELECT id FROM ai_config WHERE id = 1")

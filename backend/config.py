@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import os
+import json
+import math
+import re
 import secrets
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +40,10 @@ GEMINI_TTS_MODEL = (
     os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     or "gemini-3.8-flash-lite-tts"
 )
+AI_RESERVATION_TTL_SECONDS = max(60, int(os.environ.get("AI_RESERVATION_TTL_SECONDS", "300")))
+AI_RESERVATION_CLEANUP_INTERVAL_SECONDS = max(30, int(os.environ.get("AI_RESERVATION_CLEANUP_INTERVAL_SECONDS", "60")))
+TELEMETRY_RETENTION_DAYS = max(1, int(os.environ.get("TELEMETRY_RETENTION_DAYS", "30")))
+AUDIT_RETENTION_DAYS = max(30, int(os.environ.get("AUDIT_RETENTION_DAYS", "365")))
 
 OPENAI_DEFAULT_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
 ANTHROPIC_DEFAULT_MODEL = (
@@ -85,27 +93,74 @@ def get_google_oauth_config() -> dict[str, str]:
     }
 
 
-MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
+MODEL_PRICING_PER_1M: dict[str, dict[str, Any]] = {
+    # Gemini entries below reflect the published Standard paid-tier schedule
+    # as checked 2026-12-15; account tier/discounts may change actual charges.
     "gemini-4-hydrogen": {"input": 1.50, "output": 7.50},
-    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50},
+    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50, "input_audio": 0.50},
     "gemini-4-neon": {"input": 3.00, "output": 15.00},
-    "gemini-4-live": {"input": 0.50, "output": 2.00},
-    "gemini-3.8-flash": {"input": 0.25, "output": 1.50},
-    "gemini-3.5-flash-lite": {"input": 0.25, "output": 1.50},
-    "gemini-3.5-transcribe": {"input": 0.10, "output": 0.40},
-    "gemini-3.8-flash-lite-tts": {"input": 0.10, "output": 0.40},
+    "gemini-4-live": {"input": 0.75, "output": 4.50, "input_audio": 3.00, "output_audio": 12.00},
+    "gemini-3.8-flash": {"input": 0.75, "output": 3.75, "future_input": 1.50, "future_output": 7.50, "future_on": "2027-01-01"},
+    "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
+    "gemini-3.5-transcribe": {"input": 0.0, "output": 0.0, "input_audio": 2.00, "output_text": 12.00},
+    "gemini-3.8-flash-lite-tts": {"input": 0.50, "output": 0.0, "input_text": 0.50, "output_audio": 6.00, "future_input_text": 1.00, "future_output_audio": 12.00, "future_on": "2027-01-01"},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
     "claude-3-5-haiku-latest": {"input": 0.80, "output": 4.00},
     "chessmind-mock": {"input": 0.0, "output": 0.0},
 }
 
+try:
+    _pricing_overrides = json.loads(os.environ.get("AI_MODEL_PRICING_JSON", "{}"))
+except json.JSONDecodeError as exc:
+    raise RuntimeError("AI_MODEL_PRICING_JSON must be valid JSON.") from exc
+if not isinstance(_pricing_overrides, dict):
+    raise RuntimeError("AI_MODEL_PRICING_JSON must be a JSON object keyed by model name.")
+for _model_name, _rates in _pricing_overrides.items():
+    if not isinstance(_model_name, str) or not re.fullmatch(r"[A-Za-z0-9._:-]+", _model_name):
+        raise RuntimeError("AI_MODEL_PRICING_JSON contains an invalid model name.")
+    allowed_rates = {"input", "output", "input_audio", "input_text", "output_audio", "output_text"}
+    if not isinstance(_rates, dict) or not {"input", "output"}.issubset(_rates) or set(_rates) - allowed_rates:
+        raise RuntimeError(f"AI_MODEL_PRICING_JSON entry for {_model_name} needs input/output and optional modality rates.")
+    try:
+        _parsed_rates = {key: float(value) for key, value in _rates.items()}
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"AI_MODEL_PRICING_JSON entry for {_model_name} has invalid rates.") from exc
+    if any(not math.isfinite(value) or value < 0 for value in _parsed_rates.values()):
+        raise RuntimeError(f"AI_MODEL_PRICING_JSON entry for {_model_name} must use finite, non-negative rates.")
+    # Explicit operator configuration supersedes all published schedule values.
+    MODEL_PRICING_PER_1M[_model_name] = _parsed_rates
 
-def compute_token_cost(model: str, input_tokens: int, output_tokens: int) -> float:
-    rates = MODEL_PRICING_PER_1M.get(model, {"input": 0.15, "output": 0.60})
-    cost = (input_tokens / 1_000_000.0) * rates["input"] + (
-        output_tokens / 1_000_000.0
-    ) * rates["output"]
-    return round(cost, 6)
+
+def validate_model_configuration(model_names: list[str]) -> list[str]:
+    """Local syntax/pricing checks only; this does not query provider availability."""
+    warnings: list[str] = []
+    for name in model_names:
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._:-]+", name):
+            warnings.append("A configured model name has invalid syntax.")
+        elif name not in MODEL_PRICING_PER_1M:
+            warnings.append(f"No configured pricing entry exists for model {name}.")
+    return warnings
+
+
+def compute_token_cost(model: str, input_tokens: int, output_tokens: int, task_type: str = "text") -> float:
+    rates = MODEL_PRICING_PER_1M.get(model)
+    if rates is None:
+        raise ValueError(f"No configured pricing entry exists for model {model}.")
+    if input_tokens < 0 or output_tokens < 0:
+        raise ValueError("Token counts cannot be negative.")
+    if rates.get("future_on") and datetime.now(timezone.utc).date().isoformat() >= rates["future_on"]:
+        input_rate = rates.get("future_input", rates["input"])
+        output_rate = rates.get("future_output", rates["output"])
+        input_text_rate = rates.get("future_input_text", rates.get("input_text", input_rate))
+        output_audio_rate = rates.get("future_output_audio", rates.get("output_audio", output_rate))
+    else:
+        input_rate, output_rate = rates["input"], rates["output"]
+        input_text_rate = rates.get("input_text", input_rate)
+        output_audio_rate = rates.get("output_audio", output_rate)
+    input_rate = rates.get("input_audio", input_rate) if task_type in ("stt", "voice") else input_text_rate if task_type == "tts" else input_rate
+    output_rate = output_audio_rate if task_type in ("tts", "voice") else rates.get("output_text", output_rate) if task_type == "stt" else output_rate
+    cost = (input_tokens / 1_000_000.0) * input_rate + (output_tokens / 1_000_000.0) * output_rate
+    return round(cost, 9)
 
 
 DEFAULT_ROUTING_CONFIG: dict[str, Any] = {

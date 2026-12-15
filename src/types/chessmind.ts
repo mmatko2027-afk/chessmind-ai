@@ -242,6 +242,9 @@ export interface CoachResponse {
   output_tokens?: number;
   cost?: number;
   stockfish_hint?: string | null;
+  evaluation_source?: 'stockfish' | 'cloud' | 'heuristic' | 'unknown';
+  analysis_claims?: Array<{ type: string; claim: string; supported: boolean; source: string }>;
+  explanation_verification?: string;
 }
 
 export interface HintResponse {

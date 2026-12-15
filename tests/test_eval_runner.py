@@ -12,10 +12,40 @@ from evals.run_eval import (
     is_provider_unavailability,
     judge_coach_explanation,
     report,
+    run_local_chess_checks,
 )
 
 
 class EvalRetryTests(unittest.TestCase):
+    def test_local_chess_check_detects_legal_and_illegal_dataset_moves(self):
+        case = {
+            "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "expected_moves": ["e4", "Qh5"],
+        }
+        checks = run_local_chess_checks(case)
+        self.assertEqual(checks["expected_moves_legal"], {"e4": True, "Qh5": False})
+        self.assertFalse(checks["dataset_expected_moves_valid"])
+
+    def test_local_chess_check_accepts_legal_uci_expected_moves(self):
+        case = {
+            "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+            "expected_moves": ["Qxf7#", "h5f7"],
+        }
+        checks = run_local_chess_checks(case)
+        self.assertEqual(checks["expected_moves_legal"], {"Qxf7#": True, "h5f7": True})
+        self.assertTrue(checks["dataset_expected_moves_valid"])
+
+    def test_report_rejects_status_metadata_that_disagrees_with_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.md"
+            dataset = Path(directory) / "dataset.json"
+            dataset.write_text(json.dumps([{"id": "case"}]), encoding="utf-8")
+            run = {"run_at": "2026-12-15T00:00:00+00:00", "model": "m", "judge_model": "j",
+                   "status": "passed", "results": [{"id": "case", "passed": False, "errors": []}]}
+            with patch("evals.run_eval.REPORT_PATH", output), patch("evals.run_eval.DATASET_PATH", dataset):
+                with self.assertRaisesRegex(ValueError, "status does not match"):
+                    report(run)
+
     def test_provider_outages_are_unavailability_not_coach_failures(self) -> None:
         for kind in ("rate_limit", "provider_unavailable", "timeout", "circuit_open"):
             self.assertTrue(is_provider_unavailability(ProviderError(kind, "offline", 503)))

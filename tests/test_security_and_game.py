@@ -361,6 +361,88 @@ class SecurityAndGameTests(unittest.TestCase):
         self.assertEqual(self.database.get_user_quota_status(user["user_id"])["daily_cost_used"], 0.02)
         self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "overage-2")[0])
 
+    def test_below_and_equal_cost_settlements_preserve_remaining_quota(self) -> None:
+        user = self._make_user()
+        self.database.update_quotas({"daily_request_limit": 3, "monthly_request_limit": 3,
+            "per_user_daily_request_limit": 3, "daily_budget_usd": 0.01,
+            "monthly_budget_usd": 0.01, "per_user_daily_budget_usd": 0.01})
+        self.assertTrue(self.database.reserve_ai_quota(user["user_id"], "settle-low")[0])
+        self.database.record_ai_usage({"id": "settle-low", "user_id": user["user_id"],
+            "provider": "gemini", "model": "test", "cost": 0.005, "success": True})
+        self.assertTrue(self.database.reserve_ai_quota(user["user_id"], "settle-equal")[0])
+        self.database.record_ai_usage({"id": "settle-equal", "user_id": user["user_id"],
+            "provider": "gemini", "model": "test", "cost": 0.005, "success": True})
+        self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "settle-over-limit")[0])
+
+    def test_speech_gateway_settles_full_modality_cost_and_blocks_after_overage(self) -> None:
+        from backend.ai.providers import provider_manager
+
+        user = self._make_user()
+        self.database.update_quotas({"daily_request_limit": 10, "monthly_request_limit": 10,
+            "per_user_daily_request_limit": 10, "daily_budget_usd": 0.01,
+            "monthly_budget_usd": 0.01, "per_user_daily_budget_usd": 0.01})
+        gateway = AIGateway()
+        with patch.object(provider_manager.circuits, "can_attempt", return_value=True), \
+             patch.object(provider_manager.circuits, "record_success"):
+            result = gateway.run_speech_task(
+                user=user, task_type="stt", model="gemini-3.5-transcribe",
+                request_id="speech-overage",
+                call_fn=lambda: {"input_tokens": 1_000_000, "output_tokens": 100_000,
+                    "tokens_reported": True, "usage_basis": "provider", "text": "recognized"},
+            )
+        self.assertEqual(result["usage_basis"], "provider")
+        row = self.database._conn.execute(
+            "SELECT cost, input_tokens, output_tokens, usage_basis FROM ai_usage_events WHERE id=?",
+            ("speech-overage",),
+        ).fetchone()
+        self.assertEqual(tuple(row), (3.2, 1_000_000, 100_000, "provider"))
+        self.assertIsNone(self.database.get_ai_reservation_budget("speech-overage", user["user_id"]))
+        self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "speech-after-overage")[0])
+
+    def test_speech_provider_exception_settles_zero_and_releases_reservation(self) -> None:
+        from backend.ai.providers import provider_manager
+
+        user = self._make_user()
+        gateway = AIGateway()
+        with patch.object(provider_manager.circuits, "can_attempt", return_value=True), \
+             patch.object(provider_manager.circuits, "record_failure"):
+            with self.assertRaises(ProviderError):
+                gateway.run_speech_task(
+                    user=user, task_type="tts", model="gemini-3.8-flash-lite-tts",
+                    request_id="speech-provider-error",
+                    call_fn=lambda: (_ for _ in ()).throw(ProviderError("provider_unavailable", "offline", 503, True)),
+                )
+        row = self.database._conn.execute(
+            "SELECT cost, success FROM ai_usage_events WHERE id=?", ("speech-provider-error",)
+        ).fetchone()
+        self.assertEqual(tuple(row), (0.0, 0))
+        self.assertIsNone(self.database.get_ai_reservation_budget("speech-provider-error", user["user_id"]))
+
+    def test_expired_reservation_cleanup_is_repeatable_and_concurrent(self) -> None:
+        user = self._make_user()
+        self.database._conn.execute(
+            "INSERT INTO ai_quota_reservations VALUES (?, ?, ?, ?, ?, ?)",
+            ("expired-cleanup", user["user_id"], "2020-01-01", "2020-01", 0.1, "2020-01-01T00:00:00Z"),
+        )
+        self.database._conn.commit()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: self.database.cleanup_expired_ai_reservations(300), range(4)))
+        self.assertEqual(sum(results), 1)
+        self.assertIsNone(self.database.get_ai_reservation_budget("expired-cleanup", user["user_id"]))
+
+    def test_audit_retention_removes_old_records_and_keeps_recent_records(self) -> None:
+        self.database._conn.executemany(
+            "INSERT INTO audit_logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("audit-old", "2020-01-01T00:00:00Z", "u", "a@example.test", "A", "login", None, "old", "r1"),
+                ("audit-recent", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "u", "b@example.test", "B", "login", None, "recent", "r2"),
+            ],
+        )
+        self.database._conn.commit()
+        self.assertEqual(self.database.cleanup_expired_audit_logs(365), 1)
+        self.assertEqual(self.database.cleanup_expired_audit_logs(365), 0)
+        self.assertEqual([row["id"] for row in self.database.list_audit_logs()], ["audit-recent"])
+
     def test_routing_persistence_and_answer_move_validation(self) -> None:
         saved = self.database.update_routing_config(
             {

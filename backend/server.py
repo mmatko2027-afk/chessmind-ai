@@ -4,6 +4,7 @@ import json
 import hmac
 import queue
 import re
+import threading
 import time
 import urllib.parse
 import uuid
@@ -28,11 +29,15 @@ from .auth import (
 )
 from .chess_core import ChessBoard
 from .config import (
+    AI_RESERVATION_CLEANUP_INTERVAL_SECONDS,
+    AI_RESERVATION_TTL_SECONDS,
+    AUDIT_RETENTION_DAYS,
     FALLBACK_TEXT_MODEL,
     GEMINI_STT_MODEL,
     GEMINI_TTS_MODEL,
     GEMINI_VOICE_MODEL,
     INTERNAL_BRIDGE_SECRET,
+    MODEL_PRICING_PER_1M,
     PRIMARY_ADMIN_EMAIL,
     PRIMARY_ADMIN_NAME,
     PRIMARY_TEXT_MODEL,
@@ -352,6 +357,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                             "level": game["level"],
                             "last_mistake": feedback.get("note"),
                             "bestmove_san": bestmove_san,
+                            "evaluation_source": engine_eval.get("source", "unknown"),
                             "evaluation": engine_eval.get("evaluation"),
                             "mate": engine_eval.get("mate"),
                         }
@@ -368,6 +374,9 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 if not session_id:
                     self._send_error(400, "validation_error", "session_id is required.", req_id)
                     return
+                if GEMINI_VOICE_MODEL not in MODEL_PRICING_PER_1M:
+                    self._send_error(503, "model_pricing_unconfigured", "Live Voice pricing must be configured before provider usage.", req_id)
+                    return
                 reserved, message = db.reserve_ai_quota(user["user_id"], session_id)
                 if not reserved:
                     self._send_error(429, "budget_exceeded", message or "AI quota exceeded.", req_id)
@@ -381,10 +390,17 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                     return
                 body = self._read_json()
                 session_id = str(body.get("session_id") or "").strip()
+                usage = body.get("usageMetadata") or {}
+                amount = compute_token_cost(
+                    GEMINI_VOICE_MODEL,
+                    int(usage.get("promptTokenCount") or 0),
+                    int(usage.get("responseTokenCount") or 0),
+                    task_type="voice",
+                )
                 budget = db.get_ai_reservation_budget(session_id, user["user_id"])
-                # A provider may have incurred more than the estimate. Stop only
-                # when the reservation is gone; settlement records full usage.
-                self._send_json(200, {"allowed": budget is not None}, request_id=req_id)
+                # Stop further Live turns at the reservation boundary. The final
+                # completed usage is still settled in full when the session closes.
+                self._send_json(200, {"allowed": budget is not None and amount <= budget}, request_id=req_id)
                 return
 
             if path == "/internal/ws/live/release" and method == "POST":
@@ -413,11 +429,15 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                     self._send_error(400, "validation_error", "session_id is required.", req_id)
                     return
                 usage = body.get("usageMetadata") or {}
+                usage_basis = body.get("usage_basis", "provider")
+                if usage_basis not in ("provider", "estimated"):
+                    self._send_error(400, "validation_error", "usage_basis must be provider or estimated.", req_id)
+                    return
 
                 input_tokens = int(usage.get("promptTokenCount") or 0)
                 output_tokens = int(usage.get("responseTokenCount") or 0)
 
-                actual_cost = compute_token_cost(GEMINI_VOICE_MODEL, input_tokens, output_tokens)
+                actual_cost = compute_token_cost(GEMINI_VOICE_MODEL, input_tokens, output_tokens, task_type="voice")
                 if db.get_ai_reservation_budget(session_id, user["user_id"]) is None:
                     self._send_error(409, "reservation_missing", "Live Voice budget reservation is missing.", req_id)
                     return
@@ -438,6 +458,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                         "output_tokens": output_tokens,
                         "total_tokens": total_tokens,
                         "cost": actual_cost,
+                        "usage_basis": usage_basis,
                         "latency_ms": duration_ms,
                         "success": True,
                         "request_id": session_id,
@@ -451,6 +472,7 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                         "input_tokens": input_tokens,
                         "output_tokens": output_tokens,
                         "duration_ms": duration_ms,
+                        "usage_basis": usage_basis,
                     },
                     request_id=req_id,
                 )
@@ -569,11 +591,24 @@ def main() -> None:
         )
         raise SystemExit(78)
     server = ThreadingHTTPServer((PYTHON_BACKEND_HOST, PYTHON_BACKEND_PORT), ChessMindHandler)
+    cleanup_stop = threading.Event()
+
+    def cleanup_loop() -> None:
+        while not cleanup_stop.wait(AI_RESERVATION_CLEANUP_INTERVAL_SECONDS):
+            try:
+                db.cleanup_expired_ai_reservations(AI_RESERVATION_TTL_SECONDS)
+                db.cleanup_expired_audit_logs(AUDIT_RETENTION_DAYS)
+            except Exception as exc:
+                emit_telemetry("WARNING", f"Scheduled retention cleanup failed: {exc}", component="storage")
+
+    cleanup_thread = threading.Thread(target=cleanup_loop, name="chessmind-retention-cleanup", daemon=True)
+    cleanup_thread.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        cleanup_stop.set()
         set_shutdown_event()
         server.server_close()
 

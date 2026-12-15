@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import base64
+import math
 import urllib.error
 import urllib.request
 from typing import Any
@@ -54,12 +56,13 @@ def _post_gemini(model: str, body: dict[str, Any], api_key: str) -> dict[str, An
     return data
 
 
-def _get_usage_tokens(data: dict[str, Any]) -> tuple[int, int]:
+def _get_usage_tokens(data: dict[str, Any]) -> tuple[int, int, bool]:
     usage = data.get("usageMetadata") or {}
-
+    reliable = usage.get("promptTokenCount") is not None and usage.get("candidatesTokenCount") is not None
     return (
         int(usage.get("promptTokenCount") or 0),
         int(usage.get("candidatesTokenCount") or 0),
+        reliable,
     )
 
 
@@ -125,12 +128,22 @@ def transcribe_audio(
                 True,
             )
 
-        input_tokens, output_tokens = _get_usage_tokens(data)
+        input_tokens, output_tokens, tokens_reported = _get_usage_tokens(data)
+        usage_basis = "provider" if tokens_reported else "estimated"
+        if not tokens_reported:
+            try:
+                audio_bytes = len(base64.b64decode(audio_base64, validate=True))
+            except (ValueError, TypeError):
+                audio_bytes = len(audio_base64)
+            input_tokens = max(1, math.ceil(audio_bytes / 2))
+            output_tokens = max(1, math.ceil(len(text) / 2))
 
         return {
             "text": text,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
+            "tokens_reported": tokens_reported,
+            "usage_basis": usage_basis,
         }
 
     result = ai_gateway.run_speech_task(
@@ -147,6 +160,7 @@ def transcribe_audio(
         "provider": "gemini",
         "model": GEMINI_STT_MODEL,
         "latency_ms": result["latency_ms"],
+        "usage_basis": result["usage_basis"],
     }
 
 
@@ -193,17 +207,27 @@ def speak_text(
             or []
         )
 
-        input_tokens, output_tokens = _get_usage_tokens(data)
+        input_tokens, output_tokens, tokens_reported = _get_usage_tokens(data)
 
         for part in parts:
             inline = part.get("inlineData")
 
             if inline and inline.get("data"):
+                audio_data = str(inline["data"])
+                if not tokens_reported:
+                    input_tokens = max(1, math.ceil(len(text) / 2))
+                    try:
+                        output_bytes = len(base64.b64decode(audio_data, validate=True))
+                    except (ValueError, TypeError):
+                        output_bytes = len(audio_data)
+                    output_tokens = max(1, math.ceil(output_bytes / 4))
                 return {
-                    "audio_base64": inline["data"],
+                    "audio_base64": audio_data,
                     "mime_type": inline.get("mimeType") or "audio/wav",
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
+                    "tokens_reported": tokens_reported,
+                    "usage_basis": "provider" if tokens_reported else "estimated",
                 }
 
         raise ProviderError(
@@ -230,4 +254,5 @@ def speak_text(
         "provider": "gemini",
         "model": GEMINI_TTS_MODEL,
         "latency_ms": result["latency_ms"],
+        "usage_basis": result["usage_basis"],
     }

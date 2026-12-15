@@ -105,12 +105,11 @@ npm run dev
 
 | Змінна | Модель | Призначення |
 |---|---|---|
-| `GEMINI_PRIMARY_MODEL` | `gemini-3.1-flash-lite` | Основний тренер; низька затримка і вартість (~$0.00043/запит за тарифом $0.25/$1.50 за 1M токенів), підтримка responseSchema. |
-| `GEMINI_FALLBACK_MODEL` | `gemini-4-neon` | Текстова резервна модель у ланцюжку резервування. |
+| GEMINI_PRIMARY_MODEL | gemini-3.1-flash-lite | Configured text model. Model availability and response-schema support must be verified with the provider. |\r\n| `GEMINI_FALLBACK_MODEL` | `gemini-4-neon` | Текстова резервна модель у ланцюжку резервування. |
 | `GEMINI_SECONDARY_MODEL` | `gemini-4-hydrogen` | Додаткова текстова модель у ланцюжку резервування. |
 | `GEMINI_LIVE_MODEL` | `gemini-4-live` | Окрема модель для голосового Live API; не використовується для текстових відповідей із JSON schema. |
 
-Ідентифікатори й можливості звіряйте з [каталогом моделей Gemini](https://aistudio.google.com/docs/models) та [цінами Gemini API](https://aistudio.google.com/docs/pricing). Поточна таблиця оцінки витрат у коді використовує тарифи за 1 млн текстових токенів: Hydrogen — $1.50/$7.50 (input/output), Flash-Lite — $0.25/$1.50, Neon — $3/$15. STT і TTS мають окремі моделі, налаштовані в `backend/config.py`.
+Ідентифікатори й можливості звіряйте з [каталогом моделей Gemini](https://ai.google.dev/gemini-api/docs/models) та [цінами Gemini API](https://ai.google.dev/gemini-api/docs/pricing). Застосунок не виконує обов'язкову перевірку доступності моделі через зовнішній каталог. Таблиця в `backend/config.py` є локальною конфігурацією цін для обліку, а не підтвердженням актуальних тарифів провайдера; її можна перевизначити через `AI_MODEL_PRICING_JSON`.
 
 ### Як працює AI-тренер
 
@@ -119,6 +118,17 @@ npm run dev
 - Версія промпту повертається в `prompt_version` (`coach-v1.3`).Запит гравця передається окремо в `<player_question>`; кутові дужки в тексті запиту екрануються, а інструкції моделі наказують трактувати його лише як шахове запитання.
 - Рекомендований хід передається в окремому полі `suggested_move` і перевіряється проти легальних SAN; текст пояснення може вільно згадувати поля дошки. Суфікси шаху/мату нормалізуються, а відповідь віддає точний SAN. Нелегальний або відсутній хід замінюється рекомендацією Stockfish і позначається `suggestion_valid: false`; `matches_stockfish` показує збіг із ходом рушія.
 - Денний і місячний ліміти запитів та бюджети блокують зовнішні звернення. Коли дозволено `allow_local_fallback`, тренер може відповісти локальним mock без витрат на Gemini; вимкнений fallback повертає помилку ліміту/провайдера.
+
+### Runtime provenance, billing, and security
+
+- Position evaluation tries local Stockfish first, then the Lichess cloud evaluation endpoint, then a local material heuristic. Coach responses and the UI identify the source as `stockfish`, `cloud`, `heuristic`, or `unknown`. The dedicated **Hint** action requires local Stockfish and returns an availability error when it is unavailable.
+- A legal SAN/UCI recommendation is validated against the current legal move list. Concrete “best move” and “mate in N” claims are compared with available engine analysis where possible; other natural-language strategic explanations are not automatically verified.
+- Text, STT, TTS, and Live Voice usage is settled against the quota reservation in SQLite. Provider-reported token usage is marked `provider`; missing metadata uses an explicitly marked estimate (text/STT use roughly two characters or input bytes per token; TTS/Live audio output uses roughly four bytes per token). These byte/character formulas are conservative accounting estimates, not provider-confirmed token counts. An overage is recorded in full and affects later quota checks.
+- Configured token prices are application estimates. Unknown models without configured prices are not sent to providers. `AI_MODEL_PRICING_JSON` accepts explicit per-million-token input/output rates and optional modality rates (input_audio, input_text, output_audio, output_text). Gemini STT, TTS, and Live Voice use modality-specific accounting; published January 2027 schedule changes apply to listed models, but account pricing may differ and should be verified with the provider. Model availability is not checked automatically.
+- The Node API applies per-process IP-based fixed-window limits to authentication, coach/AI, and administrative/expensive HTTP routes. The counters reset on process restart; game WebSocket traffic is not included. The Node server does not trust forwarded IP headers by default. It sends CSP, content-type, referrer, and frame-protection headers. The CSP permits same-origin assets, Google Fonts, data/blob media, and WebSockets; OAuth uses normal top-level redirects.
+- Telemetry masks email addresses, bearer tokens, and recognized API-key patterns. In-memory telemetry is pruned after `TELEMETRY_RETENTION_DAYS` (default 30); audit records use `AUDIT_RETENTION_DAYS` (default 365). Expired reservations use `AI_RESERVATION_TTL_SECONDS` (default 300) and are periodically cleaned up.
+- AI evaluation keeps provider-unavailable cases separate. Local legality checks and available local engine provenance are reported separately and do not count as AI-quality passes. Manual annotations remain separate from automated results.
+- The checked-in Gemini report records 18 unavailable cases and no passed or failed AI-quality cases because provider connectivity was blocked for that run. This is neither a quality pass nor a quality failure.
 
 ### Перевірка вручну
 
@@ -141,7 +151,7 @@ npm run dev
 ### Відомі обмеження
 
 - Python API використовує багатопотоковий `ThreadingHTTPServer`, тому може обробляти декілька HTTP-запитів одночасно в межах одного процесу. Водночас масштабування обмежене одним процесом Python, відсутністю зовнішніх worker-процесів і особливостями конкурентного доступу до SQLite; навантаження й кількість одночасних запитів обмежені.
-- Аналіз позицій залежить від локального бінарника Stockfish (пакет WASM/Node); без нього можуть бути недоступні точний аналіз і підказки.
+- Position evaluation can fall back to cloud or heuristic analysis when the local Stockfish binary is unavailable; those sources are not Stockfish-confirmed. The dedicated Hint action requires local Stockfish.
 - Зовнішні відповіді Gemini залежать від доступності API, налаштованого ключа та квот. Локальний mock не замінює повноцінний аналіз рушія.
 - `chess.js` відповідає за шахову логіку інтерфейсу, а `chess_core.py` окремо перевіряє ходи на сервері; клієнтська перевірка не є межею довіри.
 

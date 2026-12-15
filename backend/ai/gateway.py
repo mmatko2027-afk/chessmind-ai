@@ -3,9 +3,11 @@ from __future__ import annotations
 import re
 import time
 import uuid
+import math
+import json
 from typing import Any
 
-from ..config import compute_token_cost
+from ..config import MODEL_PRICING_PER_1M, compute_token_cost
 from ..database import db
 from ..telemetry import update_active_models
 from .errors import ProviderError
@@ -22,6 +24,8 @@ SAN_MENTION_RE = re.compile(
 )
 
 PAWN_MOVE_RE = re.compile(r"^[a-h][1-8][+#]?$")
+BEST_CLAIM_RE = re.compile(r"\b(?:best|strongest)\s+move(?:\s+is)?\s+(O-O(?:-O)?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8][a-h][1-8][qrbn]?)", re.IGNORECASE)
+MATE_CLAIM_RE = re.compile(r"\b(?:forced\s+)?mate\s+in\s+(\d+)\b", re.IGNORECASE)
 
 
 def is_unverified_move(
@@ -91,6 +95,35 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
 
     answer_text = str(res.get("answer") or "")
     combined_text = answer_text + " " + suggestion_text
+    source = ctx.get("evaluation_source", "unknown")
+    analysis_claims: list[dict[str, Any]] = []
+    for match in BEST_CLAIM_RE.finditer(combined_text):
+        claimed = _canonical_legal_move(match.group(1), legal_san, legal_uci)
+        multipv_moves = {
+            _normalize_move(str(line.get("move_san") or "")).rstrip("+#")
+            for line in ctx.get("multipv_lines") or []
+        }
+        is_supported = bool(
+            source in ("stockfish", "cloud")
+            and claimed
+            and _normalize_move(claimed).rstrip("+#") in multipv_moves
+        )
+        analysis_claims.append({
+            "type": "best_move",
+            "claim": match.group(1),
+            "supported": is_supported,
+            "source": source,
+        })
+    for match in MATE_CLAIM_RE.finditer(combined_text):
+        claimed_plies = int(match.group(1))
+        engine_mate = ctx.get("mate")
+        supported = source in ("stockfish", "cloud") and engine_mate is not None and abs(int(engine_mate)) == claimed_plies
+        analysis_claims.append({
+            "type": "mate_distance",
+            "claim": match.group(0),
+            "supported": supported,
+            "source": source,
+        })
     mentioned_moves = [
         match.group(0)
         for match in SAN_MENTION_RE.finditer(combined_text)
@@ -126,6 +159,8 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
         suggestion_valid = True
 
     matches_stockfish = bool(
+        ctx.get("evaluation_source") == "stockfish"
+        and
         selected_move
         and best_legal_move
         and _normalize_move(selected_move).rstrip("+#")
@@ -149,6 +184,14 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
         "matches_stockfish": matches_stockfish,
         "answer_moves_valid": len(unverified_moves) == 0,
         "unverified_moves": unverified_moves,
+        "analysis_claims": analysis_claims,
+        "explanation_verification": (
+            "contains_unverified_concrete_claims"
+            if any(not item["supported"] for item in analysis_claims)
+            else "engine_supported_claims_only"
+            if analysis_claims
+            else "unverified_natural_language"
+        ),
         "answer": answer_out,
     }
 class AIGateway:
@@ -255,6 +298,17 @@ class AIGateway:
         for idx, (prov, mod) in enumerate(chain):
             ckey = f"{prov}:{mod}"
 
+            if prov != "mock" and mod not in MODEL_PRICING_PER_1M:
+                last_err = ProviderError(
+                    "model_pricing_unconfigured",
+                    f"No pricing is configured for model {mod}; provider call was not made.",
+                    503,
+                    False,
+                )
+                fallback_reason = last_err.message
+                switched_from = switched_from or mod
+                continue
+
             if prov != "mock" and not provider_manager.circuits.can_attempt(ckey):
                 fallback_reason = fallback_reason or f"Circuit open для {ckey}"
                 switched_from = switched_from or mod
@@ -278,14 +332,17 @@ class AIGateway:
                 if not reserved:
                     raise ProviderError("budget_exceeded", reserve_message or "AI quota exceeded.", 429, False)
                 t0 = time.monotonic()
+                provider_response: dict[str, Any] | None = None
+                settlement_started = False
 
                 try:
-                    res = provider_manager.call_provider(
+                    provider_response = provider_manager.call_provider(
                         prov,
                         mod,
                         ctx,
                         int(routing.get("timeout_ms", 14000)),
                     )
+                    res = provider_response
                     res = validate_coach_suggestion(res, ctx)
 
                     latency_ms = int((time.monotonic() - t0) * 1000)
@@ -293,7 +350,11 @@ class AIGateway:
 
                     in_tok = int(res.get("input_tokens", 0))
                     out_tok = int(res.get("output_tokens", 0))
-                    cost = compute_token_cost(mod, in_tok, out_tok)
+                    usage_basis = "provider" if res.get("tokens_reported") is True else "estimated"
+                    if usage_basis == "estimated" and prov != "mock":
+                        in_tok = max(in_tok, math.ceil(len(json.dumps(ctx, ensure_ascii=False)) / 2))
+                        out_tok = max(out_tok, math.ceil((len(str(res.get("answer") or "")) + len(str(res.get("suggestion") or ""))) / 2))
+                    cost = compute_token_cost(mod, in_tok, out_tok, task_type="text")
 
                     fb_used = idx > 0 or skip_primary or prov == "mock"
 
@@ -304,6 +365,7 @@ class AIGateway:
                         increment_fallback=fb_used,
                     )
 
+                    settlement_started = True
                     db.record_ai_usage(
                         {
                             "id": reservation_id,
@@ -317,6 +379,7 @@ class AIGateway:
                             "output_tokens": out_tok,
                             "total_tokens": in_tok + out_tok,
                             "cost": cost,
+                            "usage_basis": "not_billable" if prov == "mock" else usage_basis,
                             "latency_ms": latency_ms,
                             "success": True,
                             "retry_count": total_retries,
@@ -341,8 +404,11 @@ class AIGateway:
                         "input_tokens": in_tok,
                         "output_tokens": out_tok,
                         "cost": cost,
+                        "usage_basis": "not_billable" if prov == "mock" else usage_basis,
                         "stockfish_hint": ctx.get("bestmove_san") or ctx.get("bestmove_uci"),
                         "evaluation_source": ctx.get("evaluation_source", "unknown"),
+                        "analysis_claims": res["analysis_claims"],
+                        "explanation_verification": res["explanation_verification"],
                         "prompt_version": PROMPT_VERSION,
                         "suggestion_valid": res["suggestion_valid"],
                         "matches_stockfish": res["matches_stockfish"],
@@ -391,7 +457,33 @@ class AIGateway:
 
                     total_retries += 1
                 except Exception:
-                    db.release_ai_quota(reservation_id, user["user_id"])
+                    if provider_response is None and not settlement_started:
+                        db.release_ai_quota(reservation_id, user["user_id"])
+                    elif provider_response is not None and not settlement_started:
+                        in_tok = int(provider_response.get("input_tokens", 0))
+                        out_tok = int(provider_response.get("output_tokens", 0))
+                        usage_basis = "provider" if provider_response.get("tokens_reported") is True else "estimated"
+                        if usage_basis == "estimated" and prov != "mock":
+                            in_tok = max(in_tok, math.ceil(len(json.dumps(ctx, ensure_ascii=False)) / 2))
+                            out_tok = max(out_tok, math.ceil((len(str(provider_response.get("answer") or "")) + len(str(provider_response.get("suggestion") or ""))) / 2))
+                        cost = compute_token_cost(mod, in_tok, out_tok, task_type="text")
+                        db.record_ai_usage({
+                            "id": reservation_id,
+                            "user_id": user["user_id"],
+                            "user_email": user["email"],
+                            "username": user["username"],
+                            "provider": prov,
+                            "model": mod,
+                            "task_type": "text",
+                            "input_tokens": in_tok,
+                            "output_tokens": out_tok,
+                            "total_tokens": in_tok + out_tok,
+                            "cost": cost,
+                            "usage_basis": usage_basis,
+                            "success": False,
+                            "error_kind": "response_validation_error",
+                            "request_id": request_id,
+                        })
                     raise
 
         if last_err:
@@ -416,6 +508,8 @@ class AIGateway:
         ok, msg = self.ensure_quota_available(user["user_id"])
         if not ok:
             raise ProviderError("budget_exceeded", msg or "AI-квоту вичерпано.", 429, False)
+        if model not in MODEL_PRICING_PER_1M:
+            raise ProviderError("model_pricing_unconfigured", f"No pricing is configured for model {model}; provider call was not made.", 503, False)
         ckey = f"gemini:{model}"
         if not provider_manager.circuits.can_attempt(ckey):
             raise ProviderError("provider_unavailable", f"Circuit open для {ckey}", 503, True)
@@ -425,12 +519,16 @@ class AIGateway:
         if not reserved:
             raise ProviderError("budget_exceeded", reserve_message or "AI quota exceeded.", 429, False)
         t0 = time.monotonic()
+        payload: dict[str, Any] | None = None
+        settlement_started = False
         try:
             payload = call_fn()
             latency_ms = int((time.monotonic() - t0) * 1000)
             provider_manager.circuits.record_success(ckey)
             in_tok = int(payload.get("input_tokens") or 0)
             out_tok = int(payload.get("output_tokens") or 0)
+            usage_basis = payload.get("usage_basis") or ("provider" if payload.get("tokens_reported") is True else "estimated")
+            settlement_started = True
             db.record_ai_usage(
                 {
                     "id": reservation_id,
@@ -443,13 +541,14 @@ class AIGateway:
                     "input_tokens": in_tok,
                     "output_tokens": out_tok,
                     "total_tokens": in_tok + out_tok,
-                    "cost": compute_token_cost(model, in_tok, out_tok),
+                    "cost": compute_token_cost(model, in_tok, out_tok, task_type=task_type),
+                    "usage_basis": usage_basis,
                     "latency_ms": latency_ms,
                     "success": True,
                     "request_id": request_id,
                 }
             )
-            return {**payload, "latency_ms": latency_ms}
+            return {**payload, "usage_basis": usage_basis, "latency_ms": latency_ms}
         except ProviderError as err:
             latency_ms = int((time.monotonic() - t0) * 1000)
             provider_manager.circuits.record_failure(
@@ -479,8 +578,29 @@ class AIGateway:
             )
             raise
         except Exception:
-            # No usage is available for an unexpected transport/decoding error.
-            # Release the reservation so it does not consume quota until expiry.
-            db.release_ai_quota(reservation_id, user["user_id"])
+            if payload is None and not settlement_started:
+                db.release_ai_quota(reservation_id, user["user_id"])
+            elif payload is not None and not settlement_started:
+                in_tok = int(payload.get("input_tokens") or 0)
+                out_tok = int(payload.get("output_tokens") or 0)
+                cost = compute_token_cost(model, in_tok, out_tok, task_type=task_type)
+                db.record_ai_usage({
+                    "id": reservation_id,
+                    "user_id": user["user_id"],
+                    "user_email": user["email"],
+                    "username": user["username"],
+                    "provider": "gemini",
+                    "model": model,
+                    "task_type": task_type,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "total_tokens": in_tok + out_tok,
+                    "cost": cost,
+                    "usage_basis": payload.get("usage_basis", "estimated"),
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                    "success": False,
+                    "error_kind": "usage_settlement_error",
+                    "request_id": request_id,
+                })
             raise
 ai_gateway = AIGateway()
