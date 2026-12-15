@@ -40,7 +40,8 @@ GEMINI_TTS_MODEL = (
     os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip()
     or "gemini-3.8-flash-lite-tts"
 )
-AI_RESERVATION_TTL_SECONDS = max(60, int(os.environ.get("AI_RESERVATION_TTL_SECONDS", "300")))
+MAX_LIVE_SESSION_SECONDS = 180
+AI_RESERVATION_TTL_SECONDS = max(MAX_LIVE_SESSION_SECONDS + 30, int(os.environ.get("AI_RESERVATION_TTL_SECONDS", "300")))
 AI_RESERVATION_CLEANUP_INTERVAL_SECONDS = max(30, int(os.environ.get("AI_RESERVATION_CLEANUP_INTERVAL_SECONDS", "60")))
 TELEMETRY_RETENTION_DAYS = max(1, int(os.environ.get("TELEMETRY_RETENTION_DAYS", "30")))
 AUDIT_RETENTION_DAYS = max(30, int(os.environ.get("AUDIT_RETENTION_DAYS", "365")))
@@ -158,9 +159,21 @@ def compute_token_cost(model: str, input_tokens: int, output_tokens: int, task_t
         input_text_rate = rates.get("input_text", input_rate)
         output_audio_rate = rates.get("output_audio", output_rate)
     input_rate = rates.get("input_audio", input_rate) if task_type in ("stt", "voice") else input_text_rate if task_type == "tts" else input_rate
-    output_rate = output_audio_rate if task_type in ("tts", "voice") else rates.get("output_text", output_rate) if task_type == "stt" else output_rate
+    output_rate = rates.get("output_audio", output_rate) if task_type in ("tts", "voice") else rates.get("output_text", output_rate) if task_type == "stt" else output_rate
     cost = (input_tokens / 1_000_000.0) * input_rate + (output_tokens / 1_000_000.0) * output_rate
     return round(cost, 9)
+
+
+def compute_live_voice_cost(model: str, *, input_audio_tokens: int, input_text_tokens: int, output_audio_tokens: int, output_text_tokens: int) -> float:
+    rates = MODEL_PRICING_PER_1M.get(model)
+    if rates is None:
+        raise ValueError(f"No configured pricing entry exists for model {model}.")
+    return round(sum((count / 1_000_000.0) * rate for count, rate in (
+        (input_audio_tokens, rates.get("input_audio", rates["input"])),
+        (input_text_tokens, rates.get("input_text", rates["input"])),
+        (output_audio_tokens, rates.get("output_audio", rates["output"])),
+        (output_text_tokens, rates.get("output_text", rates["output"])),
+    )), 9)
 
 
 DEFAULT_ROUTING_CONFIG: dict[str, Any] = {

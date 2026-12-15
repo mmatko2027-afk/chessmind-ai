@@ -45,6 +45,7 @@ from .config import (
     PYTHON_BACKEND_PORT,
     REFRESH_COOKIE_NAME,
     compute_token_cost,
+    compute_live_voice_cost,
     get_admin_login_secret,
     get_gemini_api_key,
     get_jwt_secret,
@@ -391,11 +392,11 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                 body = self._read_json()
                 session_id = str(body.get("session_id") or "").strip()
                 usage = body.get("usageMetadata") or {}
-                amount = compute_token_cost(
-                    GEMINI_VOICE_MODEL,
-                    int(usage.get("promptTokenCount") or 0),
-                    int(usage.get("responseTokenCount") or 0),
-                    task_type="voice",
+                amount = compute_live_voice_cost(GEMINI_VOICE_MODEL,
+                    input_audio_tokens=int(usage.get("input_audio_tokens") or 0),
+                    input_text_tokens=int(usage.get("input_text_tokens") or 0),
+                    output_audio_tokens=int(usage.get("output_audio_tokens") or 0),
+                    output_text_tokens=int(usage.get("output_text_tokens") or 0),
                 )
                 budget = db.get_ai_reservation_budget(session_id, user["user_id"])
                 # Stop further Live turns at the reservation boundary. The final
@@ -434,10 +435,19 @@ class ChessMindHandler(BaseHTTPRequestHandler):
                     self._send_error(400, "validation_error", "usage_basis must be provider or estimated.", req_id)
                     return
 
-                input_tokens = int(usage.get("promptTokenCount") or 0)
-                output_tokens = int(usage.get("responseTokenCount") or 0)
+                input_audio_tokens = int(usage.get("input_audio_tokens") or 0)
+                input_text_tokens = int(usage.get("input_text_tokens") or 0)
+                output_audio_tokens = int(usage.get("output_audio_tokens") or 0)
+                output_text_tokens = int(usage.get("output_text_tokens") or 0)
+                input_tokens = input_audio_tokens + input_text_tokens
+                output_tokens = output_audio_tokens + output_text_tokens
 
-                actual_cost = compute_token_cost(GEMINI_VOICE_MODEL, input_tokens, output_tokens, task_type="voice")
+                actual_cost = compute_live_voice_cost(GEMINI_VOICE_MODEL,
+                    input_audio_tokens=input_audio_tokens,
+                    input_text_tokens=input_text_tokens,
+                    output_audio_tokens=output_audio_tokens,
+                    output_text_tokens=output_text_tokens,
+                )
                 if db.get_ai_reservation_budget(session_id, user["user_id"]) is None:
                     self._send_error(409, "reservation_missing", "Live Voice budget reservation is missing.", req_id)
                     return

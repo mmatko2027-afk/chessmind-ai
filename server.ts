@@ -294,6 +294,7 @@ function liveErrorCode(status: number, fallback: string): string {
 async function startServer() {
   const activeLiveUsers = new Set<string>();
   const activeLiveSessions = new Set<{ close(): void }>();
+  const pendingLiveUsageReports = new Set<Promise<void>>();
   startPythonBackend();
   await waitForPythonHealth();
 
@@ -314,7 +315,7 @@ async function startServer() {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
 
     const route = req.path;
-    const identity = req.socket.remoteAddress || 'unknown';
+    const identity = req.ip || req.socket.remoteAddress || 'unknown';
     let bucket: string | null = null;
     let limit = 0;
     let windowMs = 60_000;
@@ -517,11 +518,11 @@ async function startServer() {
     let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
     let sessionStartedAt = 0;
     let sessionTimer: ReturnType<typeof setTimeout> | null = null;
-    let pendingTurnUsage: { promptTokenCount: number; responseTokenCount: number } | null = null;
-    const sessionUsage = { promptTokenCount: 0, responseTokenCount: 0 };
+    let pendingTurnUsage: { input_audio_tokens: number; input_text_tokens: number; output_audio_tokens: number; output_text_tokens: number } | null = null;
+    const sessionUsage = { input_audio_tokens: 0, input_text_tokens: 0, output_audio_tokens: 0, output_text_tokens: 0 };
+    let liveUsageReported = false;
     const liveReservationId = crypto.randomUUID();
     let liveReservationAcquired = false;
-    let liveUsageReported = false;
     let liveUsageKnown = false;
     let liveInputAudioBytes = 0;
     let liveOutputAudioBytes = 0;
@@ -577,8 +578,7 @@ async function startServer() {
       if (liveUsageReported) return;
       liveUsageReported = true;
       if (pendingTurnUsage) {
-        sessionUsage.promptTokenCount += pendingTurnUsage.promptTokenCount;
-        sessionUsage.responseTokenCount += pendingTurnUsage.responseTokenCount;
+        for (const key of Object.keys(sessionUsage) as (keyof typeof sessionUsage)[]) sessionUsage[key] += pendingTurnUsage[key];
         pendingTurnUsage = null;
       }
       if (!liveReservationAcquired) return;
@@ -597,11 +597,7 @@ async function startServer() {
         } else if (liveInputAudioBytes > 0 || liveOutputAudioBytes > 0) {
           await callPythonJson('POST', '/internal/ws/live/usage', headers, {
             session_id: liveReservationId,
-            usageMetadata: {
-              // Rough duration proxy; audio tokenization is provider-specific.
-              promptTokenCount: Math.max(1, Math.ceil(liveInputAudioBytes / 1000)),
-              responseTokenCount: Math.max(1, Math.ceil(liveOutputAudioBytes / 1000)),
-            },
+            usageMetadata: {},
             usage_basis: 'estimated',
             duration_ms: sessionStartedAt ? Date.now() - sessionStartedAt : 0,
           });
@@ -620,7 +616,9 @@ async function startServer() {
       if (sessionTimer) clearTimeout(sessionTimer);
       closeSession();
       releaseUser();
-      void reportUsage();
+      const pending = reportUsage();
+      pendingLiveUsageReports.add(pending);
+      void pending.finally(() => pendingLiveUsageReports.delete(pending));
     });
 
     try {
@@ -703,7 +701,9 @@ async function startServer() {
       sendLiveError('budget_exceeded', reservationResponse.data.error?.message || 'AI quota exceeded.');
       clientWs.close();
       releaseUser();
-      void reportUsage();
+      const pending = reportUsage();
+      pendingLiveUsageReports.add(pending);
+      void pending.finally(() => pendingLiveUsageReports.delete(pending));
       return;
     }
     liveReservationAcquired = true;
@@ -722,17 +722,20 @@ async function startServer() {
           onmessage: (message: LiveServerMessage) => {
             if (clientWs.readyState !== clientWs.OPEN) return;
             if (message.usageMetadata) {
-              liveUsageKnown = Number.isFinite(message.usageMetadata.promptTokenCount) &&
-                Number.isFinite(message.usageMetadata.responseTokenCount);
+              const usage = message.usageMetadata as unknown as { promptTokensDetails?: Array<{ modality?: string; tokenCount?: number }>; responseTokensDetails?: Array<{ modality?: string; tokenCount?: number }> };
+              const modalityTokens = (items: Array<{ modality?: string; tokenCount?: number }> | undefined, modality: string) =>
+                (items || []).filter((item) => item.modality?.toLowerCase().includes(modality)).reduce((sum, item) => sum + (item.tokenCount || 0), 0);
+              liveUsageKnown = Boolean(usage.promptTokensDetails?.length || usage.responseTokensDetails?.length);
               pendingTurnUsage = {
-                promptTokenCount: message.usageMetadata.promptTokenCount ?? 0,
-                responseTokenCount: message.usageMetadata.responseTokenCount ?? 0,
+                input_audio_tokens: modalityTokens(usage.promptTokensDetails, 'audio'),
+                input_text_tokens: modalityTokens(usage.promptTokensDetails, 'text'),
+                output_audio_tokens: modalityTokens(usage.responseTokensDetails, 'audio'),
+                output_text_tokens: modalityTokens(usage.responseTokensDetails, 'text'),
               };
             }
             const content = message.serverContent;
             if (content?.turnComplete && pendingTurnUsage) {
-              sessionUsage.promptTokenCount += pendingTurnUsage.promptTokenCount;
-              sessionUsage.responseTokenCount += pendingTurnUsage.responseTokenCount;
+              for (const key of Object.keys(sessionUsage) as (keyof typeof sessionUsage)[]) sessionUsage[key] += pendingTurnUsage[key];
               pendingTurnUsage = null;
               liveBudgetCheck = callPythonJson<{ allowed?: boolean }>(
                 'POST',
@@ -989,13 +992,20 @@ async function startServer() {
     for (const ws of gameWss.clients) {
       if (ws.readyState === ws.OPEN) ws.close(1001, 'Server shutting down');
     }
-    server.close(() => process.exit(0));
-    try {
-      pythonProc?.kill('SIGTERM');
-    } catch {
-      // Ignore
-    }
-    setTimeout(() => process.exit(0), 5000).unref();
+    const shutdownTimer = setTimeout(() => {
+      try { pythonProc?.kill('SIGTERM'); } catch { /* Ignore */ }
+      process.exit(0);
+    }, 5000);
+    void (async () => {
+      await Promise.allSettled([...liveWss.clients].map((ws) => ws.readyState === ws.CLOSED
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => ws.once('close', () => resolve()))));
+      await Promise.allSettled([...pendingLiveUsageReports]);
+      clearTimeout(shutdownTimer);
+      server.close(() => process.exit(0));
+      try { pythonProc?.kill('SIGTERM'); } catch { /* Ignore */ }
+      setTimeout(() => process.exit(0), 1000).unref();
+    })();
   };
   process.on('SIGINT', cleanup);
   process.on('SIGTERM', cleanup);

@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..config import AI_RESERVATION_TTL_SECONDS, DB_PATH, DEFAULT_QUOTAS, DEFAULT_ROUTING_CONFIG, FALLBACK_TEXT_MODEL, PRIMARY_TEXT_MODEL, SECONDARY_TEXT_MODEL
+from ..config import AI_RESERVATION_TTL_SECONDS, DB_PATH, DEFAULT_QUOTAS, DEFAULT_ROUTING_CONFIG, FALLBACK_TEXT_MODEL, MODEL_PRICING_PER_1M, PRIMARY_TEXT_MODEL, SECONDARY_TEXT_MODEL
 from ..telemetry import emit_telemetry, get_runtime_metrics, utc_month_key, utc_now_iso, utc_today_key
 
 
@@ -92,6 +92,21 @@ class AiUsageRepoMixin:
                 ):
                     if k in patch and patch[k] is not None:
                         cfg[k] = patch[k]
+                provider_prefixes = {"gemini": ("gemini-",), "openai": ("gpt-",), "anthropic": ("claude-",), "mock": ("chessmind-mock",)}
+                def validate_pair(provider: Any, model: Any) -> None:
+                    if provider not in provider_prefixes or not isinstance(model, str):
+                        raise ValueError("Unsupported provider/model routing configuration.")
+                    if not model.startswith(provider_prefixes[provider]) or model not in MODEL_PRICING_PER_1M:
+                        raise ValueError("Provider/model pair is unsupported or has no configured pricing.")
+                validate_pair(cfg["primary_provider"], cfg["primary_model"])
+                validate_pair(cfg["fallback_provider"], cfg["fallback_model"])
+                fallbacks = cfg.get("secondary_fallbacks", [])
+                if not isinstance(fallbacks, list):
+                    raise ValueError("secondary_fallbacks must be a list.")
+                for item in fallbacks:
+                    if not isinstance(item, dict):
+                        raise ValueError("Each secondary fallback must be a provider/model object.")
+                    validate_pair(item.get("provider"), item.get("model"))
                 quotas = self.get_quotas()
                 self._conn.execute(
                     "UPDATE ai_config SET routing_json = ?, quotas_json = ?, updated_at = ? WHERE id = 1",

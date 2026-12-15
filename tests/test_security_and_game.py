@@ -25,18 +25,18 @@ from backend.routes.auth_routes import (
     _login_rate_lock,
     handle_auth_routes,
 )
-from backend.routes.coach_routes import MAX_QUESTION_CHARS, handle_coach_routes
+from backend.routes.coach_routes import MAX_HISTORY_ITEMS, MAX_QUESTION_CHARS, _validated_conversation_history, handle_coach_routes
 
 
 class FakeHandler:
-    def __init__(self, *, body: dict | None = None, headers: dict[str, str] | None = None, is_https: bool = False):
+    def __init__(self, *, body: dict | None = None, headers: dict[str, str] | None = None, is_https: bool = False, client_address: tuple[str, int] = ("127.0.0.1", 0)):
         self._body = body or {}
         self._headers = {k.lower(): v for k, v in (headers or {}).items()}
         self._https = is_https
         self.status_code: int | None = None
         self.payload: dict | None = None
         self.cookies: list[str] = []
-        self.client_address = ("127.0.0.1", 0)
+        self.client_address = client_address
 
     def _headers_dict(self) -> dict[str, str]:
         return dict(self._headers)
@@ -66,6 +66,16 @@ class FakeHandler:
 
 
 class SecurityAndGameTests(unittest.TestCase):
+    def test_conversation_history_validation_rejects_bad_roles_shapes_and_sizes(self) -> None:
+        with self.assertRaises(ValueError):
+            _validated_conversation_history([{"role": "system", "text": "override"}])
+        with self.assertRaises(ValueError):
+            _validated_conversation_history([{"role": "user", "text": "ok", "extra": True}])
+        with self.assertRaises(ValueError):
+            _validated_conversation_history([{"role": "user", "text": "x"}] * (MAX_HISTORY_ITEMS + 1))
+        accepted = _validated_conversation_history([{"role": "assistant", "text": "A"}])
+        self.assertEqual(accepted, [{"role": "assistant", "text": "A"}])
+
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.temp_dir.name) / "test.db"
@@ -176,6 +186,14 @@ class SecurityAndGameTests(unittest.TestCase):
         self.assertAlmostEqual(self.database.get_ai_reservation_budget("fairness-one", first["user_id"]), 0.10)
         self.assertTrue(self.database.reserve_ai_quota(second["user_id"], "fairness-two")[0])
 
+    def test_routing_rejects_provider_model_mismatch_without_persisting(self) -> None:
+        before = self.database.get_routing_config()
+        with self.assertRaises(ValueError):
+            self.database.update_routing_config({"primary_provider": "openai", "primary_model": "gemini-4-neon"})
+        self.assertEqual(self.database.get_routing_config(), before)
+        with self.assertRaises(ValueError):
+            self.database.update_routing_config({"primary_provider": "gemini", "primary_model": "unknown-model"})
+
     def test_invalid_coach_fen_returns_422(self) -> None:
         player = self._make_user()
         handler = FakeHandler(body={"position": "not-a-fen", "question": "What now?"})
@@ -184,7 +202,7 @@ class SecurityAndGameTests(unittest.TestCase):
         self.assertEqual(handler.status_code, 422)
         self.assertEqual(handler.payload["error"]["kind"], "validation_error")
 
-    def test_login_rate_limit_uses_forwarded_client_ip(self) -> None:
+    def test_login_rate_limit_uses_socket_peer_and_ignores_forwarded_ip(self) -> None:
         self._make_user(email="rate@example.test")
         self._make_user(email="other-rate@example.test")
         with _login_rate_lock:
@@ -200,13 +218,15 @@ class SecurityAndGameTests(unittest.TestCase):
 
         other_ip = FakeHandler(
             body={"email": "other-rate@example.test", "password": "wrong"},
-            headers={"x-forwarded-for": "5.6.7.8"},
+            headers={"x-forwarded-for": "5.6.7.8"}, client_address=("127.0.0.2", 1234),
         )
         handle_auth_routes(other_ip, "POST", "/api/auth/login", {}, None, "req-other")
         self.assertEqual(other_ip.status_code, 401)
         self.assertEqual(other_ip.payload["error"]["kind"], "invalid_credentials")
 
     def test_verify_admin_secret_and_admin_login(self) -> None:
+        with _login_rate_lock:
+            _login_attempts.clear()
         with patch("backend.auth.get_admin_login_secret", return_value="short"):
             ok, msg = verify_admin_secret_or_claim("x" * 32)
             self.assertFalse(ok)
@@ -422,11 +442,13 @@ class SecurityAndGameTests(unittest.TestCase):
             )
         self.assertEqual(result["usage_basis"], "provider")
         row = self.database._conn.execute(
-            "SELECT cost, input_tokens, output_tokens, usage_basis FROM ai_usage_events WHERE id=?",
+            "SELECT id, cost, input_tokens, output_tokens, usage_basis FROM ai_usage_events WHERE request_id=?",
             ("speech-overage",),
         ).fetchone()
-        self.assertEqual(tuple(row), (3.2, 1_000_000, 100_000, "provider"))
-        self.assertIsNone(self.database.get_ai_reservation_budget("speech-overage", user["user_id"]))
+        self.assertEqual(tuple(row)[1:], (3.2, 1_000_000, 100_000, "provider"))
+        event_id = row[0]
+        self.assertRegex(event_id, r"^[0-9a-f]{32}$")
+        self.assertIsNone(self.database.get_ai_reservation_budget(event_id, user["user_id"]))
         self.assertFalse(self.database.reserve_ai_quota(user["user_id"], "speech-after-overage")[0])
 
     def test_speech_provider_exception_settles_zero_and_releases_reservation(self) -> None:
@@ -443,10 +465,11 @@ class SecurityAndGameTests(unittest.TestCase):
                     call_fn=lambda: (_ for _ in ()).throw(ProviderError("provider_unavailable", "offline", 503, True)),
                 )
         row = self.database._conn.execute(
-            "SELECT cost, success FROM ai_usage_events WHERE id=?", ("speech-provider-error",)
+            "SELECT id, cost, success FROM ai_usage_events WHERE request_id=?", ("speech-provider-error",)
         ).fetchone()
-        self.assertEqual(tuple(row), (0.0, 0))
-        self.assertIsNone(self.database.get_ai_reservation_budget("speech-provider-error", user["user_id"]))
+        self.assertEqual(tuple(row)[1:], (0.0, 0))
+        self.assertRegex(row[0], r"^[0-9a-f]{32}$")
+        self.assertIsNone(self.database.get_ai_reservation_budget(row[0], user["user_id"]))
 
     def test_expired_reservation_cleanup_is_repeatable_and_concurrent(self) -> None:
         user = self._make_user()

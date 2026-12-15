@@ -24,8 +24,8 @@ SAN_MENTION_RE = re.compile(
 )
 
 PAWN_MOVE_RE = re.compile(r"^[a-h][1-8][+#]?$")
-BEST_CLAIM_RE = re.compile(r"\b(?:best|strongest)\s+move(?:\s+is)?\s+(O-O(?:-O)?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8][a-h][1-8][qrbn]?)", re.IGNORECASE)
-MATE_CLAIM_RE = re.compile(r"\b(?:forced\s+)?mate\s+in\s+(\d+)\b", re.IGNORECASE)
+BEST_CLAIM_RE = re.compile(r"(?:\b(?:best|strongest)\s+move(?:\s+is)?|найкращий\s+хід\s*(?:—|-)?)\s*(O-O(?:-O)?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[a-h][1-8][a-h][1-8][qrbn]?)", re.IGNORECASE)
+MATE_CLAIM_RE = re.compile(r"(?:\b(?:forced\s+)?mate\s+in\s+|мат\s+у\s+)(\d+)\b", re.IGNORECASE)
 
 
 def is_unverified_move(
@@ -91,6 +91,13 @@ def validate_coach_suggestion(res: dict[str, Any], ctx: dict[str, Any]) -> dict[
 
     for line in ctx.get("multipv_lines") or []:
         for move in line.get("pv_san") or []:
+            allowed_san.add(_normalize_move(str(move)).rstrip("+#"))
+
+    for move in ctx.get("move_history") or []:
+        allowed_san.add(_normalize_move(str(move)).rstrip("+#"))
+    last_eval = ctx.get("last_move_eval") or {}
+    for move in (last_eval.get("san"), last_eval.get("bestmove_san")):
+        if move:
             allowed_san.add(_normalize_move(str(move)).rstrip("+#"))
 
     answer_text = str(res.get("answer") or "")
@@ -318,7 +325,7 @@ class AIGateway:
             max_tries = 1 if prov == "mock" else 1 + int(routing.get("max_retries", 1))
 
             for attempt in range(max_tries):
-                operation_id = request_id if request_id != "-" else uuid.uuid4().hex
+                operation_id = uuid.uuid4().hex
                 reservation_id = f"{operation_id}:{prov}:{mod}:{attempt}"
                 reserved, reserve_message = (
                     (True, None) if prov == "mock" else
@@ -509,7 +516,7 @@ class AIGateway:
         if not provider_manager.circuits.can_attempt(ckey):
             raise ProviderError("provider_unavailable", f"Circuit open для {ckey}", 503, True)
         routing = db.get_routing_config()
-        reservation_id = request_id if request_id != "-" else uuid.uuid4().hex
+        reservation_id = uuid.uuid4().hex
         reserved, reserve_message = db.reserve_ai_quota(user["user_id"], reservation_id)
         if not reserved:
             raise ProviderError("budget_exceeded", reserve_message or "AI quota exceeded.", 429, False)

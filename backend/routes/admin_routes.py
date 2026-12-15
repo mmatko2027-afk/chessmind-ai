@@ -133,7 +133,11 @@ def handle_admin_routes(handler, method: str, path: str, qs: dict[str, list[str]
             return True
         if path == "/api/admin/ai-config" and method == "PATCH":
             body = handler._read_json()
-            updated = db.update_routing_config(body)
+            try:
+                updated = db.update_routing_config(body)
+            except ValueError as exc:
+                handler._send_error(422, "validation_error", str(exc), req_id)
+                return True
             update_active_models(
                 active_model=updated["primary_model"],
                 primary_model=updated["primary_model"],

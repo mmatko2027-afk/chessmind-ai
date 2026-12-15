@@ -5,6 +5,28 @@ from typing import Any
 from ..ai_gateway import ProviderError, chess_service
 from ..database import db
 MAX_QUESTION_CHARS = 1000
+MAX_HISTORY_ITEMS = 12
+MAX_HISTORY_TEXT_CHARS = 6000
+
+
+def _validated_conversation_history(value: Any) -> list[dict[str, str]]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_HISTORY_ITEMS:
+        raise ValueError("conversation_history must be a list of at most 12 messages.")
+    history: list[dict[str, str]] = []
+    total_chars = 0
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {"role", "text"}:
+            raise ValueError("Each conversation_history item must contain only role and text.")
+        role, text = item.get("role"), item.get("text")
+        if role not in ("user", "assistant") or not isinstance(text, str) or not text.strip():
+            raise ValueError("Each conversation_history item needs a user/assistant role and non-empty text.")
+        total_chars += len(text)
+        if len(text) > 1000 or total_chars > MAX_HISTORY_TEXT_CHARS:
+            raise ValueError("conversation_history exceeds the text limit.")
+        history.append({"role": role, "text": text})
+    return history
 MAX_SPEAK_CHARS = 1500
 MAX_AUDIO_B64_CHARS = 2_000_000
 MAX_HISTORY_PAIRS = 3
@@ -59,18 +81,8 @@ def handle_coach_routes(handler, method: str, path: str, qs: dict[str, list[str]
             fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
         level = g["level"] if g else str(user.get("recommended_level") or "intermediate")
         moves = g.get("moves", []) if g else []
-        history = body.get("conversation_history") or []
-        if not isinstance(history, list):
-            history = []
-        history = [
-            {
-                "role": str(item.get("role") or "user"),
-                "text": str(item.get("text") or "")[:1000],
-            }
-            for item in history[-MAX_HISTORY_PAIRS * 2 :]
-            if isinstance(item, dict) and item.get("text")
-        ]
         try:
+            history = _validated_conversation_history(body.get("conversation_history"))
             res = chess_service.explain_position(
                 fen=fen,
                 level=level,

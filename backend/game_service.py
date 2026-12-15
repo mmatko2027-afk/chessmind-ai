@@ -208,7 +208,7 @@ def _finalize_game(game: dict[str, Any], user_id: str, request_id: str) -> tuple
         dc = dict(fresh_user.get("daily_challenge") or default_daily_challenge(today))
         if dc.get("date") != today:
             dc = default_daily_challenge(today)
-        if not dc.get("completed"):
+        if player_won and not dc.get("completed"):
             dc["progress"] = min(int(dc["target"]), int(dc.get("progress", 0)) + 1)
             if dc["progress"] >= int(dc["target"]):
                 dc["completed"] = True
